@@ -13,15 +13,27 @@ import {
  * Sanitizes markdown / code text into clear, fluent spoken text for Edge Neural TTS.
  * Preserves snake_case identifiers while stripping markdown decoration.
  */
-export function cleanSpokenText(text, maxChars = 800) {
+export function cleanSpokenText(text, maxChars = 800, { includeCode = false } = {}) {
   if (!text) return '';
 
   let cleaned = String(text)
     .replace(/\r\n/g, '\n')
     .replace(/\\r\\n/g, '\n')
     .replace(/\\n/g, '\n')
-    .replace(/```[^\n]*\n[\s\S]*?```/g, ' A practical code example is shown here. ')
-    .replace(/```[\s\S]*?```/g, ' A code example is shown here. ')
+    .replace(/```([^\n]*)\n([\s\S]*?)```/g, (_, lang, codeBody) => {
+      if (!includeCode) return ' A practical code example is shown here. ';
+      const spokenCode = String(codeBody || '')
+        .replace(/^\s*#\s*/gm, 'comment: ')
+        .replace(/\n+/g, '. ')
+        .trim();
+      const label = (lang || '').trim() ? `Code snippet in ${lang.trim()}` : 'Code snippet';
+      return ` ${label}: ${spokenCode}. `;
+    })
+    .replace(/```([\s\S]*?)```/g, (_, codeBody) => {
+      if (!includeCode) return ' A code example is shown here. ';
+      const spokenCode = String(codeBody || '').replace(/\n+/g, '. ').trim();
+      return spokenCode ? ` Code snippet: ${spokenCode}. ` : ' A code example is shown here. ';
+    })
     .replace(/<br\s*\/?>/gi, '. ')
     .replace(/^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$/gm, ' ')
     .replace(/^\s*\|/gm, '')
@@ -30,12 +42,12 @@ export function cleanSpokenText(text, maxChars = 800) {
     .replace(/[-:]{3,}/g, ' ')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
+    .replace(/^\s*(\d+)\.\s+/gm, 'Step $1: ')
     .replace(/^(\s*)#{1,6}\s+/gm, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/(^|\s)\*([^*\n]+)\*(?=\s|$|[.,!?;:])/g, '$1$2')
     .replace(/__([^_]+)__/g, '$1')
     .replace(/(^|\s)_([^_\n]+)_(?=\s|$|[.,!?;:])/g, '$1$2')
-    .replace(/^\s*(\d+)\.\s+/gm, 'Step $1: ')
     .replace(/^\s*[-*+]\s+/gm, '')
     .replace(/^\s*>\s*(\[!NOTE\]|\[!TIP\]|\[!WARNING\])?\s*/gim, '')
     .replace(/(?:💡|⚠️|🎯|🚀|🔍|📌)/gu, '')

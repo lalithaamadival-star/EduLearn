@@ -1,15 +1,18 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { api } from '../../services/api';
 import { useToast } from '../../components/common/ToastContext';
 import { useAccessibility } from '../../features/accessibility/AccessibilityContext';
 import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOrientationContext';
+import { useSpeechToText } from '../../features/accessibility/useSpeechToText';
 import { SymbolIcon } from '../../components/ui/SymbolIcon';
 import { AudioPlayer } from '../../components/ui/AudioPlayer';
 import { Button, IconButton } from '../../components/ui/Button';
 import { Drawer } from '../../components/ui/Drawer';
 import {
   Volume2,
+  Mic,
+  MicOff,
   Sparkles,
   Bookmark,
   FileText,
@@ -51,6 +54,26 @@ export function LessonReaderPage() {
   const [aiQuery, setAiQuery] = useState('');
   const [aiResponses, setAiResponses] = useState([]);
   const [aiWaiting, setAiWaiting] = useState(false);
+
+  const voiceTargetRef = useRef('ai'); // 'ai' | 'note'
+  const { isListening, transcribing, toggleListening } = useSpeechToText({
+    language: preferences.selected_language || 'en',
+    onTranscript: (spokenText) => {
+      if (voiceTargetRef.current === 'note') {
+        setNotes((prev) => (prev.trim() ? `${prev.trim()} ${spokenText}` : spokenText));
+      } else {
+        setAiQuery((prev) => (prev.trim() ? `${prev.trim()} ${spokenText}` : spokenText));
+      }
+    },
+    onStatus: (msg, priority = 'polite') => {
+      announce(msg, priority, false);
+    }
+  });
+
+  const handleVoiceFor = (target) => {
+    voiceTargetRef.current = target;
+    toggleListening();
+  };
 
   const loadLesson = useCallback(() => {
     const activeSlug = lessonSlug || 'variables-and-memory';
@@ -342,6 +365,25 @@ export function LessonReaderPage() {
             Key Takeaways
           </Button>
 
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => window.dispatchEvent(new CustomEvent('accessed:toggle-audio'))}
+            icon={Volume2}
+          >
+            Listen Full Lesson
+          </Button>
+
+          <Button
+            size="sm"
+            variant={isListening ? 'accent' : 'outline'}
+            onClick={() => handleVoiceFor('ai')}
+            disabled={transcribing}
+            icon={isListening ? MicOff : Mic}
+          >
+            {transcribing ? 'Transcribing...' : isListening ? 'Stop Voice (STT)' : 'Voice Ask (STT)'}
+          </Button>
+
           {/* Mobile AI Drawer Button */}
           <Button
             size="sm"
@@ -436,13 +478,13 @@ export function LessonReaderPage() {
           {/* Integrated Neural Audio Player */}
           <div className="pt-2">
             {(() => {
-              const activeBodySpoken = cleanSpokenText(displayedContent, 0);
-              const summarySpoken = cleanSpokenText(lesson.summary || '', 0);
+              const activeBodySpoken = cleanSpokenText(displayedContent, 0, { includeCode: true });
+              const summarySpoken = cleanSpokenText(lesson.summary || '', 0, { includeCode: true });
               const customTranscriptSpoken =
                 lesson.audio_transcript &&
                 lesson.audio_transcript.trim() !== (lesson.summary || '').trim() &&
                 lesson.audio_transcript.trim().length > (lesson.summary || '').trim().length + 30
-                  ? cleanSpokenText(lesson.audio_transcript, 0)
+                  ? cleanSpokenText(lesson.audio_transcript, 0, { includeCode: true })
                   : '';
               const fullLessonTranscript = [
                 course?.title ? `Course: ${course.title}.` : '',
@@ -553,14 +595,24 @@ export function LessonReaderPage() {
 
             {/* AI Input Form */}
             <form onSubmit={handleAskLessonAI} className="space-y-2">
-              <input
-                id="lesson-ai-input"
-                type="text"
-                value={aiQuery}
-                onChange={(e) => setAiQuery(e.target.value)}
-                placeholder="Ask about this lesson... (Alt+A)"
-                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
-              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="lesson-ai-input"
+                  type="text"
+                  value={aiQuery}
+                  onChange={(e) => setAiQuery(e.target.value)}
+                  placeholder="Ask or speak question... (Alt+A)"
+                  className="flex-1 min-w-0 px-3 py-2 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                />
+                <IconButton
+                  icon={isListening ? MicOff : Mic}
+                  label={transcribing ? "Transcribing voice question" : isListening ? "Stop voice input" : "Speak question (STT)"}
+                  active={isListening}
+                  disabled={transcribing}
+                  onClick={() => handleVoiceFor('ai')}
+                  size="sm"
+                />
+              </div>
               <Button type="submit" variant="primary" size="sm" className="w-full text-xs">
                 Ask Tutor
               </Button>
@@ -569,9 +621,19 @@ export function LessonReaderPage() {
 
           {/* Quick Learning Notes */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
-            <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
-              <FileText className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Personal Note</span>
+            <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-200">
+              <div className="flex items-center gap-2">
+                <FileText className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Personal Note</span>
+              </div>
+              <IconButton
+                icon={isListening ? MicOff : Mic}
+                label={isListening ? "Stop voice note" : "Dictate note with voice (STT)"}
+                active={isListening}
+                disabled={transcribing}
+                onClick={() => handleVoiceFor('note')}
+                size="sm"
+              />
             </div>
             <textarea
               rows={3}
@@ -677,12 +739,24 @@ export function LessonReaderPage() {
               rows={3}
               value={aiQuery}
               onChange={(e) => setAiQuery(e.target.value)}
-              placeholder="Ask for clarification or examples..."
+              placeholder="Ask or speak a question..."
               className="w-full p-2.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
             />
-            <Button type="submit" variant="primary" size="sm" className="w-full">
-              Submit Question
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant={isListening ? 'accent' : 'outline'}
+                size="sm"
+                disabled={transcribing}
+                onClick={() => handleVoiceFor('ai')}
+                icon={isListening ? MicOff : Mic}
+              >
+                {transcribing ? 'Transcribing...' : isListening ? 'Stop Voice' : 'Speak (STT)'}
+              </Button>
+              <Button type="submit" variant="primary" size="sm" className="flex-1">
+                Submit Question
+              </Button>
+            </div>
           </form>
         </div>
       </Drawer>

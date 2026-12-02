@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { api } from '../../services/api';
 import { useAccessibility } from '../../features/accessibility/AccessibilityContext';
 import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOrientationContext';
+import { useSpeechToText } from '../../features/accessibility/useSpeechToText';
 import { SymbolIcon } from '../../components/ui/SymbolIcon';
 import { Button, IconButton } from '../../components/ui/Button';
 import { AudioPlayer } from '../../components/ui/AudioPlayer';
@@ -40,16 +41,20 @@ export function AITutorPage() {
   });
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(false);
-  const [isListening, setIsListening] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
 
   const messagesEndRef = useRef(null);
-  const recognitionRef = useRef(null);
-  const mediaRecorderRef = useRef(null);
-  const mediaStreamRef = useRef(null);
-  const audioChunksRef = useRef([]);
   const sentInitialPromptRef = useRef(false);
+
+  const { isListening, transcribing, toggleListening: toggleVoiceInput } = useSpeechToText({
+    language: preferences.selected_language || 'en',
+    onTranscript: (spokenText) => {
+      setInputText((prev) => (prev.trim() ? `${prev.trim()} ${spokenText}` : spokenText));
+    },
+    onStatus: (msg, priority = 'polite') => {
+      announce(msg, priority, false);
+    }
+  });
 
   useEffect(() => {
     api.getStudentDashboard().then((dash) => {
@@ -78,164 +83,6 @@ export function AITutorPage() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
-
-  // Browser Speech-to-Text Setup with unmount/language cleanup
-  useEffect(() => {
-    if (typeof window === 'undefined' || (!('SpeechRecognition' in window) && !('webkitSpeechRecognition' in window))) {
-      recognitionRef.current = null;
-      return;
-    }
-
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    const recognizer = new SpeechRecognition();
-    recognizer.continuous = false;
-    recognizer.interimResults = true;
-    recognizer.lang = preferences.selected_language === 'kn' ? 'kn-IN' : preferences.selected_language === 'hi' ? 'hi-IN' : 'en-US';
-
-    recognizer.onresult = (event) => {
-      const transcript = Array.from(event.results)
-        .map((res) => res[0].transcript)
-        .join('');
-      setInputText(transcript);
-    };
-
-    recognizer.onerror = (event) => {
-      console.warn('Speech recognition error:', event.error);
-      setIsListening(false);
-      announce('Voice input stopped.', 'polite');
-    };
-
-    recognizer.onend = () => {
-      setIsListening(false);
-      announce('Voice transcription ready for review. You can edit text before submitting.', 'polite');
-    };
-
-    recognitionRef.current = recognizer;
-    return () => {
-      try {
-        recognizer.abort?.();
-        recognizer.stop?.();
-      } catch {}
-      recognitionRef.current = null;
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        try {
-          mediaRecorderRef.current.stop();
-        } catch {}
-      }
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-        mediaStreamRef.current = null;
-      }
-      setIsListening(false);
-    };
-  }, [preferences.selected_language, announce]);
-
-  const stopMediaCaptureTracks = () => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      mediaStreamRef.current = null;
-    }
-  };
-
-  const startBrowserSpeechRecognition = () => {
-    if (!recognitionRef.current) {
-      announce("Speech recognition is not supported on this browser. Keyboard entry is available.", "assertive");
-      return false;
-    }
-    try {
-      recognitionRef.current.start();
-      setIsListening(true);
-      announce("Listening via browser speech engine. Speak your question clearly.", "polite");
-      return true;
-    } catch (err) {
-      console.warn('Failed to start browser recognition:', err);
-      return false;
-    }
-  };
-
-  const toggleVoiceInput = async () => {
-    if (transcribing) return;
-
-    // Stop active recording / recognition
-    if (isListening) {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop();
-      } else if (recognitionRef.current) {
-        recognitionRef.current.stop();
-      }
-      setIsListening(false);
-      return;
-    }
-
-    // Prefer dual server-side STT (Groq Whisper / Gemini Audio via /api/speech/transcribe) when MediaRecorder is available
-    const canRecord =
-      typeof navigator !== 'undefined' &&
-      Boolean(navigator.mediaDevices?.getUserMedia) &&
-      typeof MediaRecorder !== 'undefined';
-
-    if (canRecord) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        mediaStreamRef.current = stream;
-        const mimeType = MediaRecorder.isTypeSupported?.('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus'
-          : MediaRecorder.isTypeSupported?.('audio/webm')
-            ? 'audio/webm'
-            : '';
-        const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-        audioChunksRef.current = [];
-
-        recorder.ondataavailable = (event) => {
-          if (event.data && event.data.size > 0) {
-            audioChunksRef.current.push(event.data);
-          }
-        };
-
-        recorder.onstop = async () => {
-          stopMediaCaptureTracks();
-          mediaRecorderRef.current = null;
-          const chunks = audioChunksRef.current;
-          audioChunksRef.current = [];
-          if (!chunks.length) return;
-
-          const audioBlob = new Blob(chunks, { type: mimeType || 'audio/webm' });
-          setTranscribing(true);
-          announce("Transcribing speech via STT engine...", "polite");
-          try {
-            const sttRes = await api.transcribeSpeech(
-              audioBlob,
-              preferences.selected_language || 'en',
-              'voice-input.webm'
-            );
-            if (sttRes?.transcribed_text) {
-              setInputText((prev) =>
-                prev.trim() ? `${prev.trim()} ${sttRes.transcribed_text}` : sttRes.transcribed_text
-              );
-              announce("Voice transcription ready for review. You can edit text before submitting.", "polite");
-            } else if (sttRes?.use_browser_speech) {
-              announce("Live server STT unavailable; try browser microphone or type your question.", "assertive");
-            }
-          } catch (err) {
-            console.warn('Server STT transcription failed:', err);
-            announce("Voice transcription failed. You can retry or use keyboard input.", "assertive");
-          } finally {
-            setTranscribing(false);
-          }
-        };
-
-        mediaRecorderRef.current = recorder;
-        recorder.start();
-        setIsListening(true);
-        announce("Recording speech. Click microphone again when finished.", "polite");
-        return;
-      } catch (micErr) {
-        console.warn('MediaRecorder mic initialization failed, falling back to browser SpeechRecognition:', micErr);
-        stopMediaCaptureTracks();
-      }
-    }
-
-    startBrowserSpeechRecognition();
-  };
 
   const sendMessage = async (textToSend = inputText) => {
     if (!textToSend.trim() || loading) return;
