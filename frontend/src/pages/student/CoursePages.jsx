@@ -79,7 +79,7 @@ export function CourseLibraryPage() {
           <h2 className="text-lg font-bold text-white">Course Catalog Unavailable</h2>
           <p className="text-xs text-slate-400">{error}</p>
         </div>
-        <Button variant="primary" size="sm" icon={RotateCcw} onClick={fetchCourses}>
+        <Button variant="primary" size="sm" icon={RotateCcw} onClick={() => fetchCourses(selectedTeacherId)}>
           Retry Loading Catalog
         </Button>
       </div>
@@ -132,7 +132,7 @@ export function CourseLibraryPage() {
             You are not enrolled in any curricula. Check back when your educator assigns coursework or explore available courses.
           </p>
           <div className="pt-2">
-            <Button variant="outline" size="sm" onClick={fetchCourses} icon={RotateCcw}>
+            <Button variant="outline" size="sm" onClick={() => fetchCourses(selectedTeacherId)} icon={RotateCcw}>
               Refresh Catalog
             </Button>
           </div>
@@ -189,7 +189,7 @@ export function CourseLibraryPage() {
 export function CourseDetailPage() {
   const { courseSlug } = useParams();
   const { user } = useAuth();
-  const isTeacher = user?.role === 'TEACHER';
+  const isTeacher = (user?.role || '').toUpperCase() === 'TEACHER';
   const { announce, updateOrientation } = useAuditoryOrientation();
   const [course, setCourse] = useState(null);
   const [quizzes, setQuizzes] = useState([]);
@@ -330,7 +330,7 @@ export function CourseDetailPage() {
       </div>
 
       <div className="space-y-6">
-        <h2 className="text-lg font-bold text-white uppercase tracking-wider font-mono text-xs">
+        <h2 className="text-xs font-bold text-white uppercase tracking-wider font-mono">
           Curriculum Modules & Lessons
         </h2>
 

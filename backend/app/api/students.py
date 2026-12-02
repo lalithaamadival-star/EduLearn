@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 from app.repositories.store import data_store
 from app.core.security import get_current_user
 
@@ -42,8 +42,10 @@ async def get_student_dashboard(
     """
     student_id = str(user["id"])
     data_store.sync_profiles()
+    data_store.sync_courses_and_lessons()
     data_store.sync_document_jobs()
     data_store.sync_assignments()
+    data_store.sync_learning_telemetry()
 
     current_profile = data_store.profiles.get(student_id, user)
 
@@ -60,7 +62,7 @@ async def get_student_dashboard(
         primary_teacher = data_store.profiles.get(str(target_tid))
 
     # If teacher_id passed and valid, update student preference in database
-    if teacher_id and primary_teacher and primary_teacher.get("role") == "TEACHER":
+    if teacher_id and primary_teacher and (primary_teacher.get("role") or "").strip().upper() == "TEACHER":
         data_store.update_student_selected_teacher(student_id, teacher_id)
 
     # Fallback to single teacher if only one exists and none was selected
@@ -72,14 +74,24 @@ async def get_student_dashboard(
         t_id_str = str(primary_teacher["id"])
         published_courses = [
             c for c in data_store.courses.values()
-            if c.get("is_published", True) and str(c.get("teacher_id")) == t_id_str
+            if c.get("is_published", False) and str(c.get("teacher_id")) == t_id_str
         ]
-        # Study documents uploaded by this teacher
+        # Study documents uploaded and approved by this teacher
         study_documents = []
         for d in data_store.document_jobs.values():
-            if str(d.get("teacher_id")) == t_id_str and d.get("is_shared_with_students", True):
+            doc_status = (d.get("status") or "").strip().upper()
+            if (
+                str(d.get("teacher_id")) == t_id_str
+                and d.get("is_shared_with_students", False)
+                and doc_status in ("READY", "PUBLISHED")
+            ):
                 d_copy = dict(d)
+                d_copy.pop("file_path", None)
                 struct = d_copy.get("extracted_structure") or {}
+                if isinstance(struct, dict):
+                    struct_copy = dict(struct)
+                    struct_copy.pop("file_path", None)
+                    d_copy["extracted_structure"] = struct_copy
                 acc_out = d_copy.get("accessible_output") or {}
                 if not d_copy.get("title"):
                     d_copy["title"] = struct.get("title") or d_copy.get("file_name", "Study Document")
@@ -101,7 +113,7 @@ async def get_student_dashboard(
     course_ids = {str(c["id"]) for c in published_courses}
     teacher_lessons = [
         l for l in data_store.lessons.values()
-        if str(l.get("course_id")) in course_ids and l.get("is_published", True)
+        if str(l.get("course_id")) in course_ids and l.get("is_published", False)
     ]
     total_lessons = len(teacher_lessons)
 
@@ -111,53 +123,59 @@ async def get_student_dashboard(
         c_id = str(first_course["id"])
         course_lessons = [
             l for l in data_store.lessons.values()
-            if str(l.get("course_id")) == c_id and l.get("is_published", True)
+            if str(l.get("course_id")) == c_id and l.get("is_published", False)
         ]
-        course_lessons.sort(key=lambda x: x.get("order_index", 1))
+        course_lessons.sort(key=lambda x: x.get("order_index") or 0)
 
         if course_lessons:
-            first_lesson = course_lessons[0]
-            lp = data_store.learning_progress.get(str(first_lesson["id"]))
-            is_done = lp and lp.get("is_completed")
+            target_lesson = next(
+                (
+                    les for les in course_lessons
+                    if not (data_store.get_learning_progress(student_id, str(les["id"])) or {}).get("is_completed")
+                ),
+                course_lessons[0],
+            )
+            lp = data_store.get_learning_progress(student_id, str(target_lesson["id"]))
+            is_done = bool(lp and lp.get("is_completed"))
 
             continue_learning = {
                 "has_content": True,
                 "course_title": first_course["title"],
-                "lesson_title": first_lesson["title"],
-                "lesson_slug": first_lesson["slug"],
+                "lesson_title": target_lesson["title"],
+                "lesson_slug": target_lesson["slug"],
                 "course_slug": first_course["slug"],
-                "estimated_minutes": first_lesson.get("estimated_minutes", 15),
+                "estimated_minutes": target_lesson.get("estimated_minutes", 15),
                 "progress_percentage": 100 if is_done else 0
             }
 
-    # 3. Real assignments scoped to this educator's curriculum
+    # 3. Real per-student assignments scoped to this educator's curriculum
     pending_assignments = []
     for a in data_store.assignments:
         c_id_match = str(a.get("course_id")) in course_ids
         t_id_match = primary_teacher and (str(a.get("teacher_id")) == str(primary_teacher["id"]))
-        if a.get("status") == "ASSIGNED" and (c_id_match or t_id_match or not a.get("course_id")):
-            item = dict(a)
-            c = data_store.courses.get(str(item.get("course_id")))
-            if c:
-                item["course_title"] = c.get("title")
-                item["course_slug"] = c.get("slug")
-            pending_assignments.append(item)
+        if c_id_match or t_id_match:
+            projected = data_store.project_assignment_for_student(a, student_id)
+            if projected.get("status") == "ASSIGNED":
+                c = data_store.courses.get(str(projected.get("course_id")))
+                if c:
+                    projected["course_title"] = c.get("title")
+                    projected["course_slug"] = c.get("slug")
+                pending_assignments.append(projected)
 
-    # 4. Student notes and bookmarks
+    # 4. Student notes and bookmarks (strictly owned by student_id)
     student_notes = [
         n for n in data_store.notes
-        if str(n.get("student_id", "")) == student_id or not n.get("student_id")
+        if str(n.get("student_id", "")) == student_id
     ]
     student_bookmarks = [
         b for b in data_store.bookmarks
-        if str(b.get("student_id", "")) == student_id or not b.get("student_id")
+        if str(b.get("student_id", "")) == student_id
     ]
 
-    # 5. Real progress calculation
-    completed_lessons = sum(
-        1 for lp in data_store.learning_progress.values()
-        if str(lp.get("student_id")) == student_id and lp.get("is_completed") and str(lp.get("lesson_id")) in {str(l["id"]) for l in teacher_lessons}
-    )
+    # 5. Real per-student progress calculation
+    student_completed_ids = data_store.get_student_completed_lesson_ids(student_id)
+    teacher_lesson_ids = {str(l["id"]) for l in teacher_lessons}
+    completed_lessons = len(student_completed_ids.intersection(teacher_lesson_ids))
     overall_percentage = round((completed_lessons / total_lessons * 100), 1) if total_lessons > 0 else 0
 
     return {
@@ -174,7 +192,10 @@ async def get_student_dashboard(
                 "full_name": t["full_name"],
                 "email": t["email"],
                 "organization": t.get("organization") or "Department of Computer Science & Engineering",
-                "courses_count": len([c for c in data_store.courses.values() if str(c.get("teacher_id")) == str(t["id"])])
+                "courses_count": len([
+                    c for c in data_store.courses.values()
+                    if str(c.get("teacher_id")) == str(t["id"]) and c.get("is_published", False)
+                ])
             } for t in teachers
         ],
         "continue_learning": continue_learning,

@@ -1,32 +1,36 @@
 -- ============================================================
 -- ACCESS-ED SEED DATA
+-- Reconciled with authoritative production schema & store.py
 -- ============================================================
 
--- Teacher Profile
-INSERT INTO profiles (id, email, full_name, role, bio, organization)
+-- Teacher Profile (salted PBKDF2-SHA256 digest required; empty password login rejected)
+INSERT INTO profiles (id, email, full_name, role, password_hash, bio, organization)
 VALUES (
     'a0000000-0000-0000-0000-000000000001',
     'prof.sharma@accessed.edu',
     'Prof. Ananya Sharma',
     'TEACHER',
+    'pbkdf2_sha256$310000$Ull97aiYwqjC9HdwI3gNlw==$/MGtjJrbChIfXvCDT/L59S+V0UIo0ng04JoLm/KMdfw=',
     'Senior Lecturer in Computer Science and Accessibility Systems Research.',
     'Department of Computing & Inclusive Technology'
 ) ON CONFLICT (email) DO NOTHING;
 
--- Student Profile
-INSERT INTO profiles (id, email, full_name, role, bio, organization)
+-- Student Profile (salted PBKDF2-SHA256 digest required)
+INSERT INTO profiles (id, email, full_name, role, password_hash, selected_teacher_id, bio, organization)
 VALUES (
     'b0000000-0000-0000-0000-000000000001',
     'rahul.verma@accessed.edu',
     'Rahul Verma',
     'STUDENT',
+    'pbkdf2_sha256$310000$zysgvh82X9n/5CF7wWYAnA==$S2Kh6mGhNomx3yNRgGJ+2ssG6kWI+28hEYcAQcbDfQM=',
+    'a0000000-0000-0000-0000-000000000001',
     'Computer Science Undergraduate & Screen-Reader user interested in AI and distributed systems.',
     'AccessEd Learning Cohort'
 ) ON CONFLICT (email) DO NOTHING;
 
 -- Student Accessibility Preferences
 INSERT INTO accessibility_preferences (
-    profile_id,
+    user_id,
     auditory_orientation,
     read_ai_responses_aloud,
     read_lesson_content_aloud,
@@ -34,6 +38,7 @@ INSERT INTO accessibility_preferences (
     verbosity,
     speech_rate,
     font_size_scale,
+    theme,
     high_contrast,
     reduced_motion,
     focus_mode,
@@ -47,11 +52,12 @@ INSERT INTO accessibility_preferences (
     'STANDARD',
     1.0,
     1.1,
+    'dark',
     FALSE,
     FALSE,
     FALSE,
     'en'
-) ON CONFLICT (profile_id) DO NOTHING;
+) ON CONFLICT (user_id) DO NOTHING;
 
 -- Course 1: Python Fundamentals & Computational Thinking
 INSERT INTO courses (
@@ -74,8 +80,8 @@ INSERT INTO courses (
     TRUE
 ) ON CONFLICT (slug) DO NOTHING;
 
--- Module 1
-INSERT INTO course_modules (id, course_id, title, description, order_index)
+-- Module 1 (authoritative `modules` table)
+INSERT INTO modules (id, course_id, title, description, order_index)
 VALUES (
     'd0000000-0000-0000-0000-000000000001',
     'c0000000-0000-0000-0000-000000000001',
@@ -88,6 +94,7 @@ VALUES (
 INSERT INTO lessons (
     id,
     module_id,
+    course_id,
     title,
     slug,
     content_raw,
@@ -100,6 +107,7 @@ INSERT INTO lessons (
 ) VALUES (
     'e0000000-0000-0000-0000-000000000001',
     'd0000000-0000-0000-0000-000000000001',
+    'c0000000-0000-0000-0000-000000000001',
     'Variables, Data Types and Memory References',
     'variables-and-memory',
     '# Variables, Data Types, and Memory References
@@ -146,79 +154,52 @@ Always distinguish between variable binding and object mutation. Understanding r
     15,
     'Welcome to Variables, Data Types, and Memory References. In this lesson, we explore how Python handles object references in memory. Python variables do not store values directly; they are symbolic references pointing to objects in the heap.',
     TRUE
-) ON CONFLICT (module_id, slug) DO NOTHING;
+) ON CONFLICT (slug) DO NOTHING;
 
--- Quiz for Lesson 1
+-- Quiz for Lesson 1 (matching live `quizzes.questions` JSONB schema)
 INSERT INTO quizzes (
     id,
+    course_id,
     lesson_id,
     title,
     description,
-    passing_score
+    passing_score,
+    questions
 ) VALUES (
     'f0000000-0000-0000-0000-000000000001',
+    'c0000000-0000-0000-0000-000000000001',
     'e0000000-0000-0000-0000-000000000001',
     'Mastery Check: Python Memory & Mutability',
     'Test your conceptual understanding of references, aliasing, and immutable types.',
-    70
-) ON CONFLICT (id) DO NOTHING;
-
--- Quiz Question 1
-INSERT INTO quiz_questions (
-    id,
-    quiz_id,
-    question_text,
-    question_type,
-    options,
-    correct_answer,
-    explanation,
-    order_index
-) VALUES (
-    '10000000-0000-0000-0000-000000000001',
-    'f0000000-0000-0000-0000-000000000001',
-    'If `a = [10, 20]` and `b = a`, what occurs in memory when you execute `b.append(30)`?',
-    'MULTIPLE_CHOICE',
+    70,
     '[
-        {"id": "a", "text": "A new list is copied to b, leaving a unchanged."},
-        {"id": "b", "text": "Both a and b reference the same list object, which now has 3 elements."},
-        {"id": "c", "text": "An error is raised because lists are immutable in Python."},
-        {"id": "d", "text": "a is deleted to free memory for b."}
-    ]'::jsonb,
-    '["b"]'::jsonb,
-    'Lists are mutable objects in Python. Since b was assigned from a (b = a), both variables point to the same memory reference. Calling append modifies the underlying list in-place.',
-    1
+        {
+            "id": "10000000-0000-0000-0000-000000000001",
+            "question_text": "If `a = [10, 20]` and `b = a`, what occurs in memory when you execute `b.append(30)`?",
+            "question_type": "MULTIPLE_CHOICE",
+            "options": [
+                {"id": "a", "text": "A new list is copied to b, leaving a unchanged."},
+                {"id": "b", "text": "Both a and b reference the same list object, which now has 3 elements."},
+                {"id": "c", "text": "An error is raised because lists are immutable in Python."},
+                {"id": "d", "text": "a is deleted to free memory for b."}
+            ],
+            "correct_answer": ["b"],
+            "explanation": "Lists are mutable objects in Python. Since b was assigned from a (b = a), both variables point to the same memory reference. Calling append modifies the underlying list in-place.",
+            "order_index": 1
+        },
+        {
+            "id": "10000000-0000-0000-0000-000000000002",
+            "question_text": "Which of the following built-in Python types is IMMUTABLE?",
+            "question_type": "MULTIPLE_CHOICE",
+            "options": [
+                {"id": "a", "text": "List"},
+                {"id": "b", "text": "Dictionary"},
+                {"id": "c", "text": "Tuple"},
+                {"id": "d", "text": "Set"}
+            ],
+            "correct_answer": ["c"],
+            "explanation": "Tuples are immutable sequences. Once created, their elements and length cannot be modified. Lists, Dictionaries, and Sets are all mutable.",
+            "order_index": 2
+        }
+    ]'::jsonb
 ) ON CONFLICT (id) DO NOTHING;
-
--- Quiz Question 2
-INSERT INTO quiz_questions (
-    id,
-    quiz_id,
-    question_text,
-    question_type,
-    options,
-    correct_answer,
-    explanation,
-    order_index
-) VALUES (
-    '10000000-0000-0000-0000-000000000002',
-    'f0000000-0000-0000-0000-000000000001',
-    'Which of the following built-in Python types is IMMUTABLE?',
-    'MULTIPLE_CHOICE',
-    '[
-        {"id": "a", "text": "List"},
-        {"id": "b", "text": "Dictionary"},
-        {"id": "c", "text": "Tuple"},
-        {"id": "d", "text": "Set"}
-    ]'::jsonb,
-    '["c"]'::jsonb,
-    'Tuples are immutable sequences. Once created, their elements and length cannot be modified. Lists, Dictionaries, and Sets are all mutable.',
-    2
-) ON CONFLICT (id) DO NOTHING;
-
--- Enrollment
-INSERT INTO course_enrollments (student_id, course_id, is_completed)
-VALUES (
-    'b0000000-0000-0000-0000-000000000001',
-    'c0000000-0000-0000-0000-000000000001',
-    FALSE
-) ON CONFLICT (student_id, course_id) DO NOTHING;

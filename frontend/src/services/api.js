@@ -1,4 +1,3 @@
-import { supabase } from '../lib/supabaseClient';
 import {
   SEED_PROFILES,
   SEED_COURSES,
@@ -6,31 +5,47 @@ import {
   SEED_ASSIGNMENTS,
   SEED_STUDY_DOCS
 } from './seedFallback';
+import {
+  safeGetStorageItem as getStorageItem,
+  safeSetStorageItem as setStorageItem,
+  safeJsonParse
+} from '../utils/storage';
+
+let activeApiBase = null;
 
 function getCandidateBases() {
   const envUrl = import.meta.env.VITE_API_BASE_URL;
   const isLocalHost = typeof window !== 'undefined' && (
-    window.location.hostname === 'localhost' || 
+    window.location.hostname === 'localhost' ||
     window.location.hostname === '127.0.0.1'
   );
 
-  // If testing on localhost, try local backend (port 8000) first, with Render as fallback;
-  // If in production, use envUrl or Render with localhost as fallback.
   const list = [];
   if (isLocalHost) {
     list.push('http://localhost:8000');
     if (envUrl && envUrl !== 'http://localhost:8000') list.push(envUrl);
     list.push('https://edulearn-backend-n787.onrender.com');
   } else {
-    if (envUrl) list.push(envUrl);
+    if (envUrl && !envUrl.includes('localhost') && !envUrl.includes('127.0.0.1')) {
+      list.push(envUrl);
+    }
     list.push('https://edulearn-backend-n787.onrender.com');
-    list.push('http://localhost:8000');
   }
-  return [...new Set(list)];
+  return [...new Set(list.filter(Boolean))];
+}
+
+function resolveApiUrl(pathOrUrl) {
+  if (!pathOrUrl) return pathOrUrl;
+  if (/^https?:\/\//i.test(pathOrUrl) || pathOrUrl.startsWith('blob:') || pathOrUrl.startsWith('data:')) {
+    return pathOrUrl;
+  }
+  const cleanPath = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
+  const base = activeApiBase || getCandidateBases()[0] || 'https://edulearn-backend-n787.onrender.com';
+  return `${base.replace(/\/$/, '')}${cleanPath}`;
 }
 
 function getAuthHeaders(isFormData = false) {
-  const token = localStorage.getItem('accessed_auth_token');
+  const token = getStorageItem('accessed_auth_token');
   const headers = {};
   if (!isFormData) {
     headers['Content-Type'] = 'application/json';
@@ -41,133 +56,361 @@ function getAuthHeaders(isFormData = false) {
   return headers;
 }
 
-async function request(endpoint, options = {}) {
+function resolveTimeoutMs(endpoint, explicitMs) {
+  if (typeof explicitMs === 'number' && explicitMs > 0) return explicitMs;
+  if (
+    endpoint.includes('/documents/upload') ||
+    endpoint.startsWith('/api/ai') ||
+    endpoint.includes('/publish') ||
+    endpoint.includes('/explain-mistake')
+  ) {
+    return 45000;
+  }
+  if (endpoint.startsWith('/api/tts')) {
+    return 15000;
+  }
+  return 8000;
+}
+
+async function request(endpoint, options = {}, timeoutMs = null) {
   const bases = getCandidateBases();
+  const effectiveTimeout = resolveTimeoutMs(endpoint, timeoutMs);
   let lastError = null;
+  let lastNotFoundRes = null;
 
   for (let i = 0; i < bases.length; i++) {
     const base = bases[i];
-    try {
-      const path = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-      const url = `${base}${path}`;
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3500);
-      const res = await fetch(url, { ...options, signal: controller.signal });
-      clearTimeout(timeoutId);
+    const path = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+    const url = `${base}${path}`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), effectiveTimeout);
 
-      // If endpoint returns 404 and we have another candidate base, try it
-      if (res.status === 404 && i < bases.length - 1) {
-        continue;
+    try {
+      const res = await fetch(url, { ...options, signal: controller.signal });
+      if (res.status !== 404) {
+        activeApiBase = base;
+        return res;
       }
-      return res;
+      lastNotFoundRes = res;
+      if (i === bases.length - 1) {
+        activeApiBase = base;
+        return res;
+      }
     } catch (err) {
       lastError = err;
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
+
+  if (lastNotFoundRes) return lastNotFoundRes;
   throw lastError || new Error('Network service unavailable. Please verify connection.');
 }
 
+async function parseErrorMessage(res, fallbackMsg) {
+  try {
+    const body = await res.json();
+    if (body?.detail) return body.detail;
+    if (body?.error) return body.error;
+  } catch {
+    // ignore non-JSON body
+  }
+  return fallbackMsg;
+}
+
+function normalizeQuizOptions(rawOptions = []) {
+  return (Array.isArray(rawOptions) ? rawOptions : []).map((opt, idx) => {
+    if (opt && typeof opt === 'object') {
+      return {
+        id: String(opt.id || `opt-${idx + 1}`),
+        text: String(opt.text ?? opt.label ?? `Option ${idx + 1}`)
+      };
+    }
+    return {
+      id: `opt-${idx + 1}`,
+      text: String(opt)
+    };
+  });
+}
+
+function resolveCorrectOptionIds(rawCorrect, formattedOptions) {
+  const items = Array.isArray(rawCorrect)
+    ? rawCorrect
+    : (rawCorrect !== undefined && rawCorrect !== null ? [rawCorrect] : []);
+
+  const idSet = new Set(formattedOptions.map(o => o.id));
+  const textToId = new Map(
+    formattedOptions.map(o => [o.text.trim().toLowerCase(), o.id])
+  );
+
+  const resolved = [];
+  for (const c of items) {
+    if (typeof c === 'number' && Number.isInteger(c) && c >= 0 && c < formattedOptions.length) {
+      const id = formattedOptions[c].id;
+      if (!resolved.includes(id)) resolved.push(id);
+    } else if (c !== null && c !== undefined) {
+      const s = String(c).trim();
+      if (idSet.has(s)) {
+        if (!resolved.includes(s)) resolved.push(s);
+      } else if (textToId.has(s.toLowerCase())) {
+        const id = textToId.get(s.toLowerCase());
+        if (!resolved.includes(id)) resolved.push(id);
+      } else if (/^\d+$/.test(s)) {
+        const idx = Number(s);
+        if (idx >= 0 && idx < formattedOptions.length) {
+          const id = formattedOptions[idx].id;
+          if (!resolved.includes(id)) resolved.push(id);
+        }
+      }
+    }
+  }
+  if (resolved.length === 0 && formattedOptions.length > 0) {
+    resolved.push(formattedOptions[0].id);
+  }
+  return resolved;
+}
+
+function normalizeQuiz(quiz) {
+  if (!quiz) return quiz;
+  const normalizedQuestions = (Array.isArray(quiz.questions) ? quiz.questions : []).map((q, idx) => {
+    const options = normalizeQuizOptions(q.options);
+    const hasCorrect = (q.correct_answer !== undefined && q.correct_answer !== null) ||
+      (q.correct_options !== undefined && q.correct_options !== null);
+    const correctAnswer = hasCorrect
+      ? resolveCorrectOptionIds(q.correct_answer ?? q.correct_options, options)
+      : undefined;
+
+    return {
+      ...q,
+      id: String(q.id || `q-${idx + 1}`),
+      question_text: q.question_text || q.question || `Question ${idx + 1}`,
+      question_type: q.question_type || 'MULTIPLE_CHOICE',
+      options,
+      ...(correctAnswer ? { correct_answer: correctAnswer } : {})
+    };
+  });
+
+  return {
+    ...quiz,
+    id: String(quiz.id),
+    total_questions: normalizedQuestions.length || quiz.total_questions || 0,
+    passing_score: quiz.passing_score || 70,
+    questions: normalizedQuestions
+  };
+}
+
+function gradeQuizLocally(quiz, answersPayload) {
+  const normalized = normalizeQuiz(quiz);
+  const qMap = new Map((normalized.questions || []).map(q => [String(q.id), q]));
+  const totalQuestions = qMap.size;
+  let score = 0;
+  const seen = new Set();
+  const feedbackDetails = [];
+
+  for (const ans of (Array.isArray(answersPayload) ? answersPayload : [])) {
+    const qId = String(ans?.question_id || '');
+    if (!qId || seen.has(qId) || !qMap.has(qId)) continue;
+    seen.add(qId);
+
+    const q = qMap.get(qId);
+    const selected = Array.isArray(ans.selected_options) ? ans.selected_options.map(String) : [];
+    const correct = Array.isArray(q.correct_answer) ? q.correct_answer.map(String) : [];
+    const selectedSet = new Set(selected);
+    const correctSet = new Set(correct);
+    const isCorrect = correctSet.size > 0 &&
+      selectedSet.size === correctSet.size &&
+      [...correctSet].every(c => selectedSet.has(c));
+
+    if (isCorrect) score += 1;
+
+    feedbackDetails.push({
+      question_id: q.id,
+      question_text: q.question_text,
+      selected_options: selected,
+      correct_options: correct,
+      is_correct: isCorrect,
+      explanation: q.explanation || 'Review the corresponding lesson section for details.'
+    });
+  }
+
+  const percentage = Math.round((score / Math.max(totalQuestions, 1)) * 1000) / 10;
+  const isPassed = percentage >= (normalized.passing_score || 70);
+
+  return {
+    id: `local-att-${Date.now()}`,
+    quiz_id: normalized.id,
+    score,
+    total_questions: totalQuestions,
+    percentage,
+    is_passed: isPassed,
+    feedback_details: feedbackDetails,
+    submitted_announcement: `Quiz submitted. Your score is ${score} out of ${totalQuestions}. ${isPassed ? 'Mastery achieved.' : 'Review suggested mistakes below.'}`
+  };
+}
+
+function normalizeAssignmentRecord(asg) {
+  if (!asg) return asg;
+  const content = asg.submission_content ?? asg.submission ?? null;
+  return {
+    ...asg,
+    submission_content: content,
+    submission: content
+  };
+}
+
 export const api = {
+  resolveUrl(pathOrUrl) {
+    return resolveApiUrl(pathOrUrl);
+  },
+
+  async fetchDocumentBlob(pathOrUrl) {
+    const targetUrl = resolveApiUrl(pathOrUrl);
+    const res = await fetch(targetUrl, {
+      method: 'GET',
+      headers: getAuthHeaders(true)
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch protected file (HTTP ${res.status})`);
+    }
+    return await res.blob();
+  },
+
   // Authentication
   async login({ email, password, role_hint = 'STUDENT' }) {
+    let serverRes = null;
     try {
-      const res = await request('/api/auth/login', {
+      serverRes = await request('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, role_hint })
       });
-      if (res.ok) {
-        return await res.json();
-      }
     } catch (err) {
-      console.warn("Live API login unavailable, using seed profile fallback:", err);
+      console.warn("Live API login unreachable:", err);
     }
 
-    // Offline / Demo fallback authentication
-    const cleanEmail = (email || '').trim().toLowerCase();
-    const cleanPw = (password || '').trim();
-    const matched = SEED_PROFILES.find(p => p.email.toLowerCase() === cleanEmail);
-
-    if (matched) {
-      const userObj = { ...matched };
-      if (role_hint) userObj.role = role_hint.toUpperCase();
-      return {
-        access_token: `bearer_${matched.id}`,
-        token_type: 'bearer',
-        user: userObj
-      };
+    if (serverRes) {
+      if (serverRes.ok) {
+        return await serverRes.json();
+      }
+      throw new Error(await parseErrorMessage(serverRes, 'Authentication failed. Please check your credentials.'));
     }
 
-    if (cleanEmail && cleanPw.length >= 4) {
-      const synthetic = {
-        id: `user-${Date.now()}`,
-        email: cleanEmail,
-        full_name: cleanEmail.split('@')[0].toUpperCase(),
-        role: (role_hint || 'STUDENT').toUpperCase(),
-        organization: 'AccessEd Learning Community',
-        selected_teacher_id: '59a50a3f-19d9-43ef-8fde-86c2b465cfeb'
-      };
-      return {
-        access_token: `bearer_${synthetic.id}`,
-        token_type: 'bearer',
-        user: synthetic
-      };
+    if (import.meta.env.VITE_DEMO_MODE === 'true') {
+      const cleanEmail = (email || '').trim().toLowerCase();
+      const cleanPw = (password || '').trim();
+      const matched = SEED_PROFILES.find(p => p.email.toLowerCase() === cleanEmail);
+
+      if (matched && cleanPw.length >= 4) {
+        const expectedRole = (role_hint || '').trim().toUpperCase();
+        const actualRole = (matched.role || '').trim().toUpperCase();
+        if (expectedRole && actualRole !== expectedRole) {
+          throw new Error(`Account is registered as ${actualRole}. Switch workspace role to sign in.`);
+        }
+        return {
+          access_token: `demo_${matched.id}`,
+          token_type: 'bearer',
+          user: { ...matched }
+        };
+      }
+
+      if (cleanEmail && cleanPw.length >= 6) {
+        const safeRole = (role_hint || 'STUDENT').trim().toUpperCase() === 'TEACHER' ? 'TEACHER' : 'STUDENT';
+        const synthetic = {
+          id: `user-${Date.now()}`,
+          email: cleanEmail,
+          full_name: cleanEmail.split('@')[0].toUpperCase(),
+          role: safeRole,
+          organization: 'AccessEd Learning Community',
+          selected_teacher_id: '59a50a3f-19d9-43ef-8fde-86c2b465cfeb'
+        };
+        return {
+          access_token: `demo_${synthetic.id}`,
+          token_type: 'bearer',
+          user: synthetic
+        };
+      }
     }
 
-    throw new Error('Authentication failed. Please verify credentials.');
+    throw new Error('Authentication service unavailable or invalid credentials.');
   },
 
   async signup({ email, password, full_name, role = 'STUDENT', organization = '', teacher_id = null }) {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    let serverRes = null;
     try {
-      const res = await request('/api/auth/signup', {
+      serverRes = await request('/api/auth/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, full_name, role, organization, teacher_id })
+        body: JSON.stringify({ email: cleanEmail, password, full_name, role, organization, teacher_id })
       });
-      if (res.ok) return await res.json();
     } catch (err) {
-      console.warn("Live API signup unavailable, using fallback:", err);
+      console.warn("Live API signup unreachable:", err);
     }
 
-    const newUser = {
-      id: `student-${Date.now()}`,
-      email: email.trim().toLowerCase(),
-      full_name: full_name || 'Enrolled Student',
-      role: (role || 'STUDENT').toUpperCase(),
-      organization: organization || 'AccessEd Community',
-      selected_teacher_id: teacher_id || '59a50a3f-19d9-43ef-8fde-86c2b465cfeb'
-    };
-    return {
-      access_token: `bearer_${newUser.id}`,
-      token_type: 'bearer',
-      user: newUser
-    };
+    if (serverRes) {
+      if (serverRes.ok) {
+        return await serverRes.json();
+      }
+      throw new Error(await parseErrorMessage(serverRes, 'Registration failed. Please verify your details.'));
+    }
+
+    if (import.meta.env.VITE_DEMO_MODE === 'true') {
+      const requestedRole = (role || 'STUDENT').trim().toUpperCase();
+      if (requestedRole === 'ADMIN') {
+        throw new Error('Administrator accounts cannot be self-registered.');
+      }
+      const safeRole = requestedRole === 'TEACHER' ? 'TEACHER' : 'STUDENT';
+      const newUser = {
+        id: `student-${Date.now()}`,
+        email: cleanEmail,
+        full_name: full_name || 'Enrolled Student',
+        role: safeRole,
+        organization: organization || 'AccessEd Community',
+        selected_teacher_id: teacher_id || '59a50a3f-19d9-43ef-8fde-86c2b465cfeb'
+      };
+      return {
+        access_token: `demo_${newUser.id}`,
+        token_type: 'bearer',
+        user: newUser
+      };
+    }
+
+    throw new Error('Registration service unavailable. Please check your connection and retry.');
   },
 
   async getMe() {
+    let serverRes = null;
     try {
-      const res = await request('/api/auth/me', { headers: getAuthHeaders() });
-      if (res.ok) return await res.json();
+      serverRes = await request('/api/auth/me', { headers: getAuthHeaders() });
+      if (serverRes.ok) {
+        const data = await serverRes.json();
+        return { ...data, fromLiveServer: true };
+      }
     } catch {
-      // fallback
+      // network unreachable
     }
-    const userJson = typeof localStorage !== 'undefined' ? localStorage.getItem('accessed_auth_user') : null;
-    if (userJson) return JSON.parse(userJson);
-    return SEED_PROFILES[0];
+    if (serverRes) {
+      if (serverRes.status === 401) {
+        return { unauthorized: true };
+      }
+      throw new Error(await parseErrorMessage(serverRes, 'Session verification failed.'));
+    }
+    const cachedUser = safeJsonParse(getStorageItem('accessed_auth_user'), null);
+    return { user: cachedUser || null, fromLiveServer: false };
   },
 
   // Courses & Lessons
   async getCourses(teacherId = null) {
-    const userJson = typeof localStorage !== 'undefined' ? localStorage.getItem('accessed_auth_user') : null;
-    const currentUser = userJson ? JSON.parse(userJson) : null;
+    const currentUser = safeJsonParse(getStorageItem('accessed_auth_user'), null);
     const effectiveTeacherId = teacherId || (currentUser?.role?.toUpperCase() === 'TEACHER' ? currentUser.id : null);
 
+    let serverRes = null;
     try {
       const query = (effectiveTeacherId && effectiveTeacherId !== 'ALL') ? `?teacher_id=${encodeURIComponent(effectiveTeacherId)}` : '';
-      const res = await request(`/api/courses${query}`, { headers: getAuthHeaders() });
-      if (res.ok) {
-        const raw = await res.json();
-        if (Array.isArray(raw) && raw.length > 0) {
+      serverRes = await request(`/api/courses${query}`, { headers: getAuthHeaders() });
+      if (serverRes.ok) {
+        const raw = await serverRes.json();
+        if (Array.isArray(raw)) {
           if (effectiveTeacherId && effectiveTeacherId !== 'ALL') {
             return raw.filter(c => String(c.teacher_id) === String(effectiveTeacherId));
           }
@@ -178,6 +421,10 @@ export const api = {
       console.warn("getCourses live network note, using fallback:", err);
     }
 
+    if (serverRes && !serverRes.ok && serverRes.status !== 401) {
+      throw new Error(await parseErrorMessage(serverRes, 'Failed to load courses.'));
+    }
+
     if (effectiveTeacherId && effectiveTeacherId !== 'ALL') {
       return SEED_COURSES.filter(c => String(c.teacher_id) === String(effectiveTeacherId));
     }
@@ -185,22 +432,60 @@ export const api = {
   },
 
   async getCourse(idOrSlug) {
+    let serverRes = null;
     try {
-      const res = await request(`/api/courses/${idOrSlug}`, { headers: getAuthHeaders() });
-      if (res.ok) return await res.json();
+      serverRes = await request(`/api/courses/${encodeURIComponent(idOrSlug)}`, { headers: getAuthHeaders() });
+      if (serverRes.ok) return await serverRes.json();
     } catch (err) {
       console.warn("getCourse live network note, using fallback:", err);
     }
-    return SEED_COURSES.find(c => c.id === idOrSlug || c.slug === idOrSlug) || SEED_COURSES[0];
+
+    if (serverRes && serverRes.status === 404) {
+      throw new Error('Course not found.');
+    }
+
+    const found = SEED_COURSES.find(c => c.id === idOrSlug || c.slug === idOrSlug);
+    if (!found) {
+      throw new Error('Course not found.');
+    }
+
+    const localLessons = safeJsonParse(getStorageItem('accessed_local_lessons'), []);
+    if (!Array.isArray(localLessons) || localLessons.length === 0) {
+      return found;
+    }
+
+    const courseCopy = {
+      ...found,
+      modules: (found.modules || []).map(mod => ({
+        ...mod,
+        lessons: [
+          ...(mod.lessons || []),
+          ...localLessons.filter(l => String(l.module_id) === String(mod.id))
+        ]
+      }))
+    };
+    return courseCopy;
   },
 
   async getLesson(idOrSlug) {
+    let serverRes = null;
     try {
-      const res = await request(`/api/lessons/${idOrSlug}`, { headers: getAuthHeaders() });
-      if (res.ok) return await res.json();
+      serverRes = await request(`/api/lessons/${encodeURIComponent(idOrSlug)}`, { headers: getAuthHeaders() });
+      if (serverRes.ok) return await serverRes.json();
     } catch (err) {
       console.warn("getLesson live network note, using fallback:", err);
     }
+
+    const localLessons = safeJsonParse(getStorageItem('accessed_local_lessons'), []);
+    if (Array.isArray(localLessons)) {
+      const localMatch = localLessons.find(l => l.id === idOrSlug || l.slug === idOrSlug);
+      if (localMatch) return localMatch;
+    }
+
+    if (serverRes && serverRes.status === 404) {
+      throw new Error('Lesson not found.');
+    }
+
     for (const c of SEED_COURSES) {
       for (const m of (c.modules || [])) {
         for (const l of (m.lessons || [])) {
@@ -210,44 +495,110 @@ export const api = {
         }
       }
     }
-    return SEED_COURSES[0].modules[0].lessons[0];
+    throw new Error('Lesson not found.');
+  },
+
+  async createLesson(payload) {
+    const createBody = {
+      module_id: payload.module_id,
+      title: payload.title,
+      slug: payload.slug,
+      content_raw: payload.content_raw,
+      content_simplified: payload.content_simplified || payload.content_raw,
+      summary: payload.summary || 'Lesson overview',
+      estimated_minutes: payload.estimated_minutes || 15
+    };
+
+    let serverRes = null;
+    try {
+      serverRes = await request('/api/lessons', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(createBody)
+      });
+    } catch (err) {
+      console.warn("createLesson live network note, saving locally:", err);
+    }
+
+    if (serverRes) {
+      if (serverRes.ok) {
+        const created = await serverRes.json();
+        if (payload.is_published && created?.id && !created.is_published) {
+          try {
+            const pubRes = await request(`/api/lessons/${encodeURIComponent(created.id)}`, {
+              method: 'PUT',
+              headers: getAuthHeaders(),
+              body: JSON.stringify({ is_published: true })
+            });
+            if (pubRes.ok) return await pubRes.json();
+          } catch (err) {
+            console.warn("createLesson publish note:", err);
+          }
+        }
+        return created;
+      }
+      throw new Error(await parseErrorMessage(serverRes, 'Failed to save lesson.'));
+    }
+
+    const created = {
+      id: `lesson-${Date.now()}`,
+      module_id: payload.module_id,
+      course_id: payload.course_id || null,
+      title: payload.title,
+      slug: payload.slug,
+      content_raw: payload.content_raw,
+      content_simplified: payload.content_simplified || payload.content_raw,
+      summary: payload.summary || 'Lesson overview',
+      estimated_minutes: payload.estimated_minutes || 15,
+      is_published: Boolean(payload.is_published ?? true),
+      created_at: new Date().toISOString()
+    };
+    const existing = safeJsonParse(getStorageItem('accessed_local_lessons'), []);
+    const list = Array.isArray(existing) ? existing : [];
+    list.unshift(created);
+    setStorageItem('accessed_local_lessons', JSON.stringify(list));
+    return created;
   },
 
   async markLessonComplete(id) {
     try {
-      const res = await request(`/api/progress/lesson/${id}/complete`, {
+      const res = await request(`/api/progress/lesson/${encodeURIComponent(id)}/complete`, {
         method: 'POST',
         headers: getAuthHeaders()
       });
       if (res.ok) return await res.json();
     } catch {
-      // fallback
+      // offline fallback
     }
-    return { status: 'COMPLETED', lesson_id: id };
+    return { status: 'COMPLETED', lesson_id: id, is_completed: true };
   },
 
   // Contextual AI
   async aiChat(data) {
+    let serverRes = null;
     try {
-      const res = await request('/api/ai/chat', {
+      serverRes = await request('/api/ai/chat', {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(data)
       });
-      if (res.ok) return await res.json();
+      if (serverRes.ok) return await serverRes.json();
     } catch (err) {
       console.warn("aiChat live network note, using local fallback:", err);
     }
+
     const q = (data?.message || data?.prompt || '').toLowerCase();
     let reply = "AccessEd AI Tutor: Connecting multi-modal representations helps deepen cognitive retention! Would you like a plain-language analogy or a practice quiz question?";
     if (q.includes('analogy') || q.includes('aliasing') || q.includes('memory')) {
-      reply = "💡 **Everyday Analogy**: Think of a variable in Python like a contact name in your phone's address book, and the object on the heap like an actual person's house. If two contacts have the exact same address (aliasing), changing furniture inside the house is visible to both contacts!";
+      reply = "Everyday Analogy: Think of a variable in Python like a contact name in your phone's address book, and the object on the heap like an actual person's house. If two contacts have the exact same address (aliasing), changes inside the house are visible through both contacts.";
     } else if (q.includes('quiz') || q.includes('question') || q.includes('practice')) {
-      reply = "📝 **Practice Question**: Why do variables assigned to integer 100 often evaluate to `True` with `is` in CPython? *(Hint: CPython pre-caches small integers from -5 to 256 as singleton heap objects!)*";
+      reply = "Practice Question: Why do variables assigned to integer 100 often evaluate to `True` with `is` in CPython? (Hint: CPython pre-caches small integers from -5 to 256 as singleton heap objects.)";
     }
     return {
+      content: reply,
       response: reply,
-      reply: reply,
+      reply,
+      provider_used: 'AccessEd Offline Engine',
       grounded_in_lesson: true
     };
   },
@@ -261,10 +612,13 @@ export const api = {
       });
       if (res.ok) return await res.json();
     } catch {
-      // fallback
+      // offline fallback
     }
+    const simplified = `# Plain Language Summary\n\nThis lesson explains the core ideas in short steps so you can review concepts across visual and auditory modes without cognitive fatigue.`;
     return {
-      simplified_content: `# Plain Language Summary\n\nThis lesson explains how computers store information in memory using pointers and addresses, and how dual-coding (using both pictures and voice) makes learning twice as fast without cognitive fatigue.`
+      content: simplified,
+      simplified_content: simplified,
+      provider_used: 'AccessEd Offline Engine'
     };
   },
 
@@ -277,10 +631,13 @@ export const api = {
       });
       if (res.ok) return await res.json();
     } catch {
-      // fallback
+      // offline fallback
     }
+    const summary = "Key takeaways: 1) Core principles build incrementally on canonical mental models. 2) Multimodal review pairs plain-language examples with structured recall.";
     return {
-      summary: "Key takeaways: 1) Memory identity is verified with `is` while value equality is verified with `==`. 2) Universal Design for Learning provides multiple representations to support all cognitive learning styles."
+      content: summary,
+      summary,
+      provider_used: 'AccessEd Offline Engine'
     };
   },
 
@@ -294,7 +651,7 @@ export const api = {
         lesson_content: lessonContent
       })
     });
-    if (!res.ok) throw new Error('Teacher AI co-pilot unavailable');
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Teacher AI co-pilot unavailable'));
     return res.json();
   },
 
@@ -312,61 +669,50 @@ export const api = {
       console.warn("Backend AI assignment endpoint note (using client-side generator):", err);
     }
 
-    // High-quality client-side AI generator fallback for live static host & offline demonstrations
     const topic = (payload?.topic || 'Core Programming & Data Structures').trim();
     const course = payload?.course_title || 'Computer Science Curriculum';
     const diff = payload?.difficulty || 'Intermediate';
 
     return {
       title: `Assignment: ${topic} Implementation & Verification`,
-      instructions: `### 🎯 Learning Objectives
+      instructions: `### Learning Objectives
 - Demonstrate hands-on conceptual mastery of **${topic}** within **${course}**.
-- Formulate, implement, and rigorously test an algorithmic solution with edge-case handling.
-- Articulate the technical tradeoffs, memory footprint, and asymptotic complexity of your solution.
+- Formulate, implement, and verify an algorithmic solution with edge-case handling.
+- Articulate tradeoffs, memory footprint, and complexity of your solution.
 
-### 📋 Technical Challenge (${diff} Level)
-1. Write a clean, modular Python module implementing the core requirements for **${topic}**.
-2. Design test assertions covering both standard inputs and boundary/null corner cases.
-3. Provide a clear technical justification (1-2 paragraphs) detailing your architectural reasoning.
+### Technical Challenge (${diff} Level)
+1. Write a modular Python module implementing the core requirements for **${topic}**.
+2. Design assertions covering standard inputs and boundary edge cases.
+3. Provide technical reasoning detailing your implementation choices.
 
-### 💻 Starter Template
-\`\`\`python
-# AccessEd Technical Assignment
-# Course: ${course}
-# Topic: ${topic} (${diff})
-
-def solve_challenge():
-    """
-    TODO: Implement your solution for ${topic}.
-    Ensure comprehensive validation and error handling.
-    """
-    pass
-
-if __name__ == '__main__':
-    print("Testing ${topic} solution...")
-    # Add your test cases below
-    assert solve_challenge() is not None, "Solution returned empty"
-    print("Verification completed successfully!")
-\`\`\`
-
-### 📊 Evaluation Rubric (100 Points Total)
-- **Functional Correctness & Logic (50 pts)**: Passes all test cases and satisfies requirements.
-- **Code Quality & Accessibility (30 pts)**: PEP 8 compliant, clear variable naming, type annotations.
-- **Tradeoffs & Complexity Analysis (20 pts)**: Clear explanation of Big-O time and memory complexity.`,
+### Evaluation Rubric (100 Points Total)
+- **Functional Correctness (50 pts)**: Passes test cases and satisfies requirements.
+- **Code Quality & Accessibility (30 pts)**: Clear naming and modular structure.
+- **Complexity Analysis (20 pts)**: Explanation of time and space complexity.`,
       suggested_due_days: 7,
       max_score: 100
     };
   },
 
   // Text to Speech
-  async synthesizeTTS(text, language = 'en', voice_id = null) {
-    const res = await request('/api/tts', {
+  async synthesizeTTS(text, language = 'en', voice_id = null, signalOrOpts = null) {
+    const isSignal = signalOrOpts && typeof signalOrOpts === 'object' && 'aborted' in signalOrOpts;
+    const signal = isSignal ? signalOrOpts : signalOrOpts?.signal || null;
+    const speed = isSignal ? 1.0 : Number(signalOrOpts?.speed) || 1.0;
+
+    const fetchOpts = {
       method: 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify({ text, language, voice_id })
-    });
+      body: JSON.stringify({ text, language, voice_id, speed })
+    };
+    if (signal) fetchOpts.signal = signal;
+    const res = await request('/api/tts', fetchOpts);
     if (!res.ok) throw new Error('TTS service unavailable');
-    return res.json();
+    const data = await res.json();
+    return {
+      ...data,
+      audio_url: data?.audio_url ? resolveApiUrl(data.audio_url) : null
+    };
   },
 
   async getTTSVoices() {
@@ -379,108 +725,192 @@ if __name__ == '__main__':
 
   // Accessible Quizzes
   async listQuizzes(lessonId = null, courseId = null) {
+    let serverRes = null;
     try {
       const params = new URLSearchParams();
       if (lessonId) params.append('lesson_id', lessonId);
       if (courseId) params.append('course_id', courseId);
       const qs = params.toString() ? `?${params.toString()}` : '';
-      const res = await request(`/api/quizzes${qs}`, { headers: getAuthHeaders() });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) return data;
+      serverRes = await request(`/api/quizzes${qs}`, { headers: getAuthHeaders() });
+      if (serverRes.ok) {
+        const data = await serverRes.json();
+        if (Array.isArray(data)) return data;
       }
     } catch (err) {
       console.warn("listQuizzes live network note, using fallback:", err);
     }
-    let list = SEED_QUIZZES;
+
+    if (serverRes && !serverRes.ok && serverRes.status !== 401) {
+      throw new Error(await parseErrorMessage(serverRes, 'Failed to fetch quizzes.'));
+    }
+
+    const localQuizzes = safeJsonParse(getStorageItem('accessed_local_quizzes'), []);
+    let list = [
+      ...(Array.isArray(localQuizzes) ? localQuizzes : []),
+      ...SEED_QUIZZES
+    ];
     if (courseId) list = list.filter(q => String(q.course_id) === String(courseId));
     if (lessonId) list = list.filter(q => String(q.lesson_id) === String(lessonId));
     return list;
   },
 
   async createQuiz(payload) {
+    const normalizedPayload = normalizeQuiz({
+      id: 'pending',
+      ...payload
+    });
+    const cleanPayload = {
+      course_id: payload.course_id || null,
+      lesson_id: payload.lesson_id || null,
+      title: normalizedPayload.title || 'Curriculum Quiz',
+      description: normalizedPayload.description || 'Interactive Mastery Assessment',
+      passing_score: normalizedPayload.passing_score || 70,
+      questions: normalizedPayload.questions
+    };
+
+    let serverRes = null;
     try {
-      const res = await request('/api/quizzes', {
+      serverRes = await request('/api/quizzes', {
         method: 'POST',
         headers: getAuthHeaders(),
-        body: JSON.stringify(payload)
+        body: JSON.stringify(cleanPayload)
       });
-      if (res.ok) return await res.json();
     } catch (err) {
-      console.warn("createQuiz live network note, using local save:", err);
+      console.warn("createQuiz live network note, saving locally:", err);
     }
-    const created = {
+
+    if (serverRes) {
+      if (serverRes.ok) {
+        return normalizeQuiz(await serverRes.json());
+      }
+      throw new Error(await parseErrorMessage(serverRes, 'Failed to create quiz.'));
+    }
+
+    const created = normalizeQuiz({
       id: `quiz-${Date.now()}`,
-      course_id: payload.course_id,
-      title: payload.title || 'Curriculum Quiz',
-      description: payload.description || 'Interactive Mastery Assessment',
-      passing_score: payload.passing_score || 70,
-      total_questions: (payload.questions || []).length,
-      questions: payload.questions || []
-    };
+      ...cleanPayload,
+      created_at: new Date().toISOString()
+    });
+    const savedLocal = safeJsonParse(getStorageItem('accessed_local_quizzes'), []);
+    const list = Array.isArray(savedLocal) ? savedLocal : [];
+    list.unshift(created);
+    setStorageItem('accessed_local_quizzes', JSON.stringify(list));
     return created;
   },
 
   async getQuiz(id) {
+    let serverRes = null;
     try {
-      const res = await request(`/api/quizzes/${id}`, { headers: getAuthHeaders() });
-      if (res.ok) return await res.json();
+      serverRes = await request(`/api/quizzes/${encodeURIComponent(id)}`, { headers: getAuthHeaders() });
+      if (serverRes.ok) return normalizeQuiz(await serverRes.json());
     } catch {
-      // fallback
+      // network unavailable
     }
-    return SEED_QUIZZES.find(q => q.id === id) || SEED_QUIZZES[0];
+
+    const localQuizzes = safeJsonParse(getStorageItem('accessed_local_quizzes'), []);
+    if (Array.isArray(localQuizzes)) {
+      const localMatch = localQuizzes.find(q => String(q.id) === String(id));
+      if (localMatch) return normalizeQuiz(localMatch);
+    }
+
+    if (serverRes && serverRes.status === 404) {
+      throw new Error('Quiz not found.');
+    }
+
+    const seedMatch = SEED_QUIZZES.find(q => String(q.id) === String(id));
+    if (seedMatch) return normalizeQuiz(seedMatch);
+    throw new Error('Quiz not found.');
   },
 
   async submitQuiz(id, answers) {
+    const payloadAnswers = (Array.isArray(answers) ? answers : []).map(a => ({
+      question_id: String(a.question_id),
+      selected_options: Array.isArray(a.selected_options) ? a.selected_options.map(String) : []
+    }));
+
+    let serverRes = null;
     try {
-      const res = await request(`/api/quizzes/${id}/submit`, {
+      serverRes = await request(`/api/quizzes/${encodeURIComponent(id)}/attempt`, {
         method: 'POST',
         headers: getAuthHeaders(),
-        body: JSON.stringify({ answers })
+        body: JSON.stringify({ quiz_id: String(id), answers: payloadAnswers })
       });
-      if (res.ok) return await res.json();
     } catch {
-      // fallback
+      // network unavailable
     }
+
+    if (serverRes) {
+      if (serverRes.ok) {
+        return await serverRes.json();
+      }
+      throw new Error(await parseErrorMessage(serverRes, 'Failed to submit quiz attempt.'));
+    }
+
+    const localQuizzes = safeJsonParse(getStorageItem('accessed_local_quizzes'), []);
+    const offlinePool = [...(Array.isArray(localQuizzes) ? localQuizzes : []), ...SEED_QUIZZES];
+    const targetQuiz = offlinePool.find(q => String(q.id) === String(id));
+    if (!targetQuiz) {
+      throw new Error('Quiz unavailable for offline grading.');
+    }
+    return gradeQuizLocally(targetQuiz, payloadAnswers);
+  },
+
+  async explainQuizMistake(payload) {
+    let serverRes = null;
+    try {
+      serverRes = await request('/api/quizzes/explain-mistake', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload)
+      });
+      if (serverRes.ok) return await serverRes.json();
+    } catch {
+      // offline fallback
+    }
+
+    const fallbackText = payload?.explanation
+      ? `Key Concept: ${payload.explanation}${payload.correct_answer ? ` (Expected option: ${payload.correct_answer}).` : ''}`
+      : 'Review the core principles in the corresponding lesson section before retaking this question.';
     return {
-      score: 100,
-      passed: true,
-      feedback: 'Excellent! All core concept checks verified.'
+      explanation: fallbackText,
+      provider: 'AccessEd Offline Engine'
     };
   },
 
   async generateQuiz(lessonId) {
-    try {
-      const res = await request(`/api/quizzes/generate/${lessonId}`, {
-        method: 'POST',
-        headers: getAuthHeaders()
-      });
-      if (res.ok) return await res.json();
-    } catch {
-      // fallback
+    const quizzes = await this.listQuizzes(lessonId, null);
+    if (Array.isArray(quizzes) && quizzes.length > 0) {
+      return this.getQuiz(quizzes[0].id);
     }
-    return SEED_QUIZZES[0];
+    return normalizeQuiz(SEED_QUIZZES[0]);
   },
 
   // Assignments
   async getAssignments(courseId = null, teacherId = null) {
+    let serverRes = null;
     try {
       const params = new URLSearchParams();
       if (courseId) params.append('course_id', courseId);
       if (teacherId) params.append('teacher_id', teacherId);
       const query = params.toString() ? `?${params.toString()}` : '';
 
-      const res = await request(`/api/assignments${query}`, { headers: getAuthHeaders() });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) return data;
+      serverRes = await request(`/api/assignments${query}`, { headers: getAuthHeaders() });
+      if (serverRes.ok) {
+        const data = await serverRes.json();
+        if (Array.isArray(data)) {
+          return data.map(normalizeAssignmentRecord);
+        }
       }
     } catch (err) {
       console.warn("getAssignments live network note, using fallback:", err);
     }
 
-    const savedLocal = typeof localStorage !== 'undefined' ? localStorage.getItem('accessed_local_assignments') : null;
-    let list = savedLocal ? JSON.parse(savedLocal) : SEED_ASSIGNMENTS;
+    if (serverRes && !serverRes.ok && serverRes.status !== 401) {
+      throw new Error(await parseErrorMessage(serverRes, 'Failed to fetch assignments.'));
+    }
+
+    const savedLocal = safeJsonParse(getStorageItem('accessed_local_assignments'), null);
+    let list = (Array.isArray(savedLocal) ? savedLocal : SEED_ASSIGNMENTS).map(normalizeAssignmentRecord);
 
     if (courseId) {
       list = list.filter(a => String(a.course_id) === String(courseId));
@@ -492,256 +922,288 @@ if __name__ == '__main__':
   },
 
   async createAssignment(payload) {
+    let serverRes = null;
     try {
-      const res = await request('/api/assignments', {
+      serverRes = await request('/api/assignments', {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload)
       });
-      if (res.ok) return await res.json();
     } catch (err) {
       console.warn("createAssignment live network note, using local update:", err);
     }
+
+    if (serverRes) {
+      if (serverRes.ok) return normalizeAssignmentRecord(await serverRes.json());
+      throw new Error(await parseErrorMessage(serverRes, 'Failed to create assignment.'));
+    }
+
+    const currentUser = safeJsonParse(getStorageItem('accessed_auth_user'), null);
+    const matchingCourse = SEED_COURSES.find(c => String(c.id) === String(payload.course_id));
     const newAsg = {
       id: `asg-${Date.now()}`,
       course_id: payload.course_id,
+      teacher_id: currentUser?.id || matchingCourse?.teacher_id || null,
+      course_title: matchingCourse?.title || 'Curriculum Course',
+      instructor_name: currentUser?.full_name || matchingCourse?.instructor_name || 'Faculty Educator',
       title: payload.title,
       instructions: payload.instructions,
       max_score: payload.max_score || 100,
       due_date: payload.due_date || new Date(Date.now() + 7 * 86400000).toISOString(),
       status: 'ASSIGNED',
+      submission_content: null,
       submission: null,
       score: null,
       feedback: null
     };
-    const savedLocal = typeof localStorage !== 'undefined' ? localStorage.getItem('accessed_local_assignments') : null;
-    const list = savedLocal ? JSON.parse(savedLocal) : [...SEED_ASSIGNMENTS];
+    const savedLocal = safeJsonParse(getStorageItem('accessed_local_assignments'), null);
+    const list = Array.isArray(savedLocal) ? savedLocal : [...SEED_ASSIGNMENTS];
     list.unshift(newAsg);
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('accessed_local_assignments', JSON.stringify(list));
-    }
+    setStorageItem('accessed_local_assignments', JSON.stringify(list));
     return newAsg;
   },
 
   async updateAssignment(id, payload) {
+    let serverRes = null;
     try {
-      const res = await request(`/api/assignments/${id}`, {
+      serverRes = await request(`/api/assignments/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload)
       });
-      if (res.ok) return await res.json();
     } catch {
-      // fallback
+      // network unavailable
+    }
+
+    if (serverRes) {
+      if (serverRes.ok) return normalizeAssignmentRecord(await serverRes.json());
+      throw new Error(await parseErrorMessage(serverRes, 'Failed to update assignment.'));
+    }
+
+    const savedLocal = safeJsonParse(getStorageItem('accessed_local_assignments'), null);
+    if (Array.isArray(savedLocal)) {
+      const idx = savedLocal.findIndex(a => a.id === id);
+      if (idx !== -1) {
+        savedLocal[idx] = { ...savedLocal[idx], ...payload };
+        setStorageItem('accessed_local_assignments', JSON.stringify(savedLocal));
+        return normalizeAssignmentRecord(savedLocal[idx]);
+      }
     }
     return { id, ...payload };
   },
 
-  async gradeAssignment(id, { score, feedback }) {
+  async gradeAssignment(id, { score, feedback, student_id = null }) {
+    let serverRes = null;
     try {
-      const res = await request(`/api/assignments/${id}/grade`, {
+      serverRes = await request(`/api/assignments/${encodeURIComponent(id)}/grade`, {
         method: 'POST',
         headers: getAuthHeaders(),
-        body: JSON.stringify({ score, feedback })
+        body: JSON.stringify({ score, feedback, ...(student_id ? { student_id } : {}) })
       });
-      if (res.ok) return await res.json();
     } catch (err) {
       console.warn("gradeAssignment live network note, using local update:", err);
     }
-    const savedLocal = typeof localStorage !== 'undefined' ? localStorage.getItem('accessed_local_assignments') : null;
-    let list = savedLocal ? JSON.parse(savedLocal) : [...SEED_ASSIGNMENTS];
+
+    if (serverRes) {
+      if (serverRes.ok) return normalizeAssignmentRecord(await serverRes.json());
+      throw new Error(await parseErrorMessage(serverRes, 'Failed to grade assignment.'));
+    }
+
+    const savedLocal = safeJsonParse(getStorageItem('accessed_local_assignments'), null);
+    const list = Array.isArray(savedLocal) ? savedLocal : [...SEED_ASSIGNMENTS];
     const idx = list.findIndex(a => a.id === id);
     const updated = idx !== -1 ? { ...list[idx], status: 'GRADED', score, feedback } : { id, status: 'GRADED', score, feedback };
     if (idx !== -1) list[idx] = updated;
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('accessed_local_assignments', JSON.stringify(list));
-    }
-    return updated;
+    setStorageItem('accessed_local_assignments', JSON.stringify(list));
+    return normalizeAssignmentRecord(updated);
   },
 
   async deleteAssignment(id) {
+    let serverRes = null;
     try {
-      const res = await request(`/api/assignments/${id}`, {
+      serverRes = await request(`/api/assignments/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
-      if (res.ok) return await res.json();
     } catch {
-      // fallback
+      // network unavailable
     }
-    const savedLocal = typeof localStorage !== 'undefined' ? localStorage.getItem('accessed_local_assignments') : null;
-    if (savedLocal) {
-      const list = JSON.parse(savedLocal).filter(a => a.id !== id);
-      localStorage.setItem('accessed_local_assignments', JSON.stringify(list));
+
+    if (serverRes) {
+      if (serverRes.ok) return await serverRes.json();
+      throw new Error(await parseErrorMessage(serverRes, 'Failed to delete assignment.'));
+    }
+
+    const savedLocal = safeJsonParse(getStorageItem('accessed_local_assignments'), null);
+    if (Array.isArray(savedLocal)) {
+      const list = savedLocal.filter(a => a.id !== id);
+      setStorageItem('accessed_local_assignments', JSON.stringify(list));
     }
     return { success: true };
   },
 
   async submitAssignment(id, content) {
+    let serverRes = null;
     try {
-      const res = await request(`/api/assignments/${id}/submit`, {
+      serverRes = await request(`/api/assignments/${encodeURIComponent(id)}/submit`, {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({ submission_content: content })
       });
-      if (res.ok) return await res.json();
     } catch (err) {
       console.warn("submitAssignment live network note, using local update:", err);
     }
-    const savedLocal = typeof localStorage !== 'undefined' ? localStorage.getItem('accessed_local_assignments') : null;
-    let list = savedLocal ? JSON.parse(savedLocal) : [...SEED_ASSIGNMENTS];
-    const idx = list.findIndex(a => a.id === id);
-    const updated = idx !== -1 ? { ...list[idx], status: 'SUBMITTED', submission: content } : { id, title: 'Submitted Assignment', status: 'SUBMITTED', submission: content, max_score: 100 };
-    if (idx !== -1) list[idx] = updated; else list.unshift(updated);
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('accessed_local_assignments', JSON.stringify(list));
+
+    if (serverRes) {
+      if (serverRes.ok) return normalizeAssignmentRecord(await serverRes.json());
+      throw new Error(await parseErrorMessage(serverRes, 'Failed to submit assignment.'));
     }
-    return updated;
+
+    const currentUser = safeJsonParse(getStorageItem('accessed_auth_user'), null);
+    const nowIso = new Date().toISOString();
+    const savedLocal = safeJsonParse(getStorageItem('accessed_local_assignments'), null);
+    const list = Array.isArray(savedLocal) ? savedLocal : [...SEED_ASSIGNMENTS];
+    const idx = list.findIndex(a => a.id === id);
+    const updated = idx !== -1
+      ? {
+          ...list[idx],
+          status: 'SUBMITTED',
+          submission_content: content,
+          submission: content,
+          submitted_at: nowIso,
+          student_name: currentUser?.full_name || 'Student'
+        }
+      : {
+          id,
+          title: 'Submitted Assignment',
+          status: 'SUBMITTED',
+          submission_content: content,
+          submission: content,
+          submitted_at: nowIso,
+          student_name: currentUser?.full_name || 'Student',
+          max_score: 100
+        };
+    if (idx !== -1) list[idx] = updated;
+    else list.unshift(updated);
+    setStorageItem('accessed_local_assignments', JSON.stringify(list));
+    return normalizeAssignmentRecord(updated);
   },
 
   // Progress & Dashboard
   async getStudentDashboard(teacherId = null) {
-    const savedTid = typeof localStorage !== 'undefined' ? localStorage.getItem('accessed_selected_teacher_id') : null;
+    const savedTid = getStorageItem('accessed_selected_teacher_id');
     const effectiveTeacherId = teacherId || savedTid;
     const query = effectiveTeacherId ? `?teacher_id=${encodeURIComponent(effectiveTeacherId)}` : '';
 
-    let dash = null;
+    let liveDash = null;
     try {
       const res = await request(`/api/students/dashboard${query}`, { headers: getAuthHeaders() });
       if (res.ok) {
-        dash = await res.json();
+        liveDash = await res.json();
       }
     } catch (err) {
       console.warn("Backend student dashboard request note:", err);
     }
 
-    if (!dash) {
-      dash = {
-        student: { full_name: 'Student', email: '' },
-        assigned_teacher: null,
-        instructors: [],
-        continue_learning: null,
-        upcoming_assignments: [],
-        study_documents: [],
-        courses_count: 0,
-        recent_notes: [],
-        bookmarks: [],
-        overall_progress: { percentage: 0, total_lessons: 0 }
-      };
-    }
-
-    const knownTeachers = [
-      { id: '6d26e4ef-d9d2-4bfb-8aef-a7a6b0f6eef7', full_name: 'ABC', email: 'abc@gmail.com', organization: 'Department of Computer Science & Engineering', courses_count: 2 },
-      { id: '59a50a3f-19d9-43ef-8fde-86c2b465cfeb', full_name: 'priya', email: 'priya@gmail.com', organization: 'Department of Inclusive Computing', courses_count: 1 },
-      { id: '0b5e793e-9f71-476f-81f1-7e36fb8992af', full_name: 'MADHU', email: 'madhu@gmail.com', organization: 'Department of Inclusive Computing', courses_count: 0 }
-    ];
-
-    const currentInstructors = Array.isArray(dash.instructors) && dash.instructors.length > 0 ? dash.instructors : [];
-    const mergedInstructors = [...currentInstructors];
-    for (const kt of knownTeachers) {
-      if (!mergedInstructors.some(i => i.id === kt.id || i.email === kt.email)) {
-        mergedInstructors.push(kt);
-      }
-    }
-    dash.instructors = mergedInstructors.map(t => {
-      const match = knownTeachers.find(k => k.id === t.id || k.email === t.email);
+    if (liveDash) {
       return {
-        ...t,
-        courses_count: match ? match.courses_count : (t.courses_count || 0)
+        ...liveDash,
+        study_documents: (Array.isArray(liveDash.study_documents) ? liveDash.study_documents : []).map(d => ({
+          ...d,
+          file_url: resolveApiUrl(d.file_url || `/api/documents/${d.job_id}/file`),
+          download_url: resolveApiUrl(d.download_url || `/api/documents/${d.job_id}/download`)
+        })),
+        upcoming_assignments: (Array.isArray(liveDash.upcoming_assignments) ? liveDash.upcoming_assignments : []).map(normalizeAssignmentRecord)
       };
-    });
-
-    // Enforce active educator preference
-    const activeTid = effectiveTeacherId || dash.assigned_teacher?.id || '6d26e4ef-d9d2-4bfb-8aef-a7a6b0f6eef7';
-    const matchedTeacher = dash.instructors.find(i => String(i.id) === String(activeTid));
-    if (matchedTeacher) {
-      dash.assigned_teacher = matchedTeacher;
-    } else if (!dash.assigned_teacher) {
-      dash.assigned_teacher = dash.instructors[0] || knownTeachers[0];
     }
 
-    const activeEducatorId = dash.assigned_teacher?.id || activeTid;
+    // Offline / Seed fallback when backend is unreachable
+    const offlineTeachers = SEED_PROFILES.filter(p => (p.role || '').toUpperCase() === 'TEACHER').map(t => ({
+      id: t.id,
+      full_name: t.full_name,
+      email: t.email,
+      organization: t.organization,
+      courses_count: SEED_COURSES.filter(c => String(c.teacher_id) === String(t.id)).length
+    }));
 
-    // Load active educator study documents
+    const activeTid = effectiveTeacherId || offlineTeachers[0]?.id;
+    const assignedTeacher = offlineTeachers.find(t => String(t.id) === String(activeTid)) || offlineTeachers[0] || null;
+    const educatorCourses = assignedTeacher
+      ? SEED_COURSES.filter(c => String(c.teacher_id) === String(assignedTeacher.id))
+      : [];
+
+    const firstCourse = educatorCourses[0] || null;
+    const firstLesson = firstCourse?.modules?.[0]?.lessons?.[0] || null;
+    const continueLearning = firstCourse && firstLesson
+      ? {
+          has_content: true,
+          course_title: firstCourse.title,
+          course_slug: firstCourse.slug,
+          lesson_title: firstLesson.title,
+          lesson_slug: firstLesson.slug,
+          estimated_minutes: firstLesson.estimated_minutes || 15,
+          progress_percentage: 0
+        }
+      : null;
+
+    let studyDocuments = [];
     try {
-      const docs = await this.getStudyDocuments(activeEducatorId);
-      dash.study_documents = docs;
-    } catch (e) {
-      if (!dash.study_documents) dash.study_documents = [];
+      studyDocuments = await this.getStudyDocuments(assignedTeacher?.id || null);
+    } catch {
+      studyDocuments = [];
     }
 
-    // Load active educator courses count
+    let upcomingAssignments = [];
     try {
-      const courses = await this.getCourses(activeEducatorId);
-      dash.courses_count = Array.isArray(courses) ? courses.length : (dash.assigned_teacher?.courses_count || 0);
-    } catch (e) {
-      dash.courses_count = dash.assigned_teacher?.courses_count || 0;
+      const asgs = await this.getAssignments(null, assignedTeacher?.id || null);
+      upcomingAssignments = asgs.filter(a => a.status === 'ASSIGNED');
+    } catch {
+      upcomingAssignments = [];
     }
 
-    // Set relevant continue_learning based on active educator
-    if (activeEducatorId === '59a50a3f-19d9-43ef-8fde-86c2b465cfeb' || dash.assigned_teacher?.full_name === 'priya') {
-      dash.continue_learning = {
-        has_content: true,
-        course_title: 'Universal Design for Learning & Cognitive Accessibility',
-        course_slug: 'universal-design-for-learning',
-        lesson_title: 'Cognitive Load Theory and Accessible Multi-Sensory Design',
-        lesson_slug: 'cognitive-load-accessible-design',
-        estimated_minutes: 15
-      };
-    } else if (dash.assigned_teacher?.full_name === 'ABC' || !dash.continue_learning || !dash.continue_learning.has_content) {
-      dash.continue_learning = {
-        has_content: true,
-        course_title: 'Python Fundamentals & Memory Architecture',
-        course_slug: 'python-fundamentals-memory-architecture',
-        lesson_title: 'Variables, Data Types, and Memory Model',
-        lesson_slug: 'variables-data-types-memory',
-        estimated_minutes: 20
-      };
-    }
+    const totalLessons = educatorCourses.reduce(
+      (sum, c) => sum + (c.modules || []).reduce((mSum, m) => mSum + (m.lessons?.length || 0), 0),
+      0
+    );
 
-    return dash;
+    const localNotes = safeJsonParse(getStorageItem('accessed_local_notes'), []);
+    const localBookmarks = safeJsonParse(getStorageItem('accessed_local_bookmarks'), []);
+    const currentUser = safeJsonParse(getStorageItem('accessed_auth_user'), null);
+    return {
+      student: currentUser || { full_name: 'Student', email: '' },
+      assigned_teacher: assignedTeacher,
+      instructors: offlineTeachers,
+      continue_learning: continueLearning,
+      upcoming_assignments: upcomingAssignments,
+      study_documents: studyDocuments,
+      courses_count: educatorCourses.length,
+      recent_notes: Array.isArray(localNotes) ? localNotes.slice(0, 5) : [],
+      bookmarks: Array.isArray(localBookmarks) ? localBookmarks.slice(0, 5) : [],
+      overall_progress: { completed_lessons: 0, total_lessons: totalLessons, percentage: 0 }
+    };
   },
 
   async selectTeacher(teacherId) {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('accessed_selected_teacher_id', teacherId);
+    setStorageItem('accessed_selected_teacher_id', teacherId);
+    const res = await request('/api/students/select-teacher', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ teacher_id: teacherId })
+    });
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, 'Failed to update selected educator.'));
     }
-    try {
-      const res = await request('/api/students/select-teacher', {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({ teacher_id: teacherId })
-      });
-      if (res.ok) {
-        return res.json();
-      }
-    } catch (err) {
-      console.warn("selectTeacher remote note:", err);
-    }
-
-    if (supabase) {
-      try {
-        const userJson = localStorage.getItem('accessed_auth_user');
-        if (userJson) {
-          const u = JSON.parse(userJson);
-          if (u.id) {
-            await supabase.from('profiles').update({ assigned_teacher_id: teacherId }).eq('id', u.id);
-          }
-        }
-      } catch (dbErr) {
-        console.warn("Supabase profile educator update note:", dbErr);
-      }
-    }
-
-    return { status: 'success', teacher_id: teacherId };
+    return res.json();
   },
 
   async getTeachers() {
-    const knownTeachers = [
-      { id: '6d26e4ef-d9d2-4bfb-8aef-a7a6b0f6eef7', full_name: 'ABC', email: 'abc@gmail.com', organization: 'Department of Computer Science & Engineering', courses_count: 2 },
-      { id: '59a50a3f-19d9-43ef-8fde-86c2b465cfeb', full_name: 'Priya Sharma', email: 'priya@gmail.com', organization: 'Department of Inclusive Computing & Cognitive Accessibility', courses_count: 1 },
-      { id: '7b14d23e-8f92-41eb-92c1-6e47cb7891fa', full_name: 'Rajesh Kumar', email: 'rajesh@gmail.com', organization: 'Department of Artificial Intelligence & Data Systems', courses_count: 1 }
-    ];
+    const knownTeachers = SEED_PROFILES.filter(p => (p.role || '').toUpperCase() === 'TEACHER').map(t => ({
+      id: t.id,
+      full_name: t.full_name,
+      email: t.email,
+      organization: t.organization,
+      courses_count: SEED_COURSES.filter(c => String(c.teacher_id) === String(t.id)).length
+    }));
 
     try {
       const res = await request('/api/teachers/list');
@@ -753,49 +1215,25 @@ if __name__ == '__main__':
       console.warn("Remote teachers list note:", err);
     }
 
-    if (supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('id, full_name, email, role, organization')
-          .eq('role', 'TEACHER');
-        if (!error && Array.isArray(data) && data.length > 0) {
-          return data.map(t => {
-            const match = knownTeachers.find(k => k.id === t.id || k.email === t.email);
-            return {
-              id: t.id,
-              full_name: t.full_name,
-              email: t.email,
-              role: t.role,
-              organization: t.organization || (match ? match.organization : 'Faculty Department'),
-              courses_count: match ? match.courses_count : 0
-            };
-          });
-        }
-      } catch (dbErr) {
-        console.warn("Supabase profiles teacher query note:", dbErr);
-      }
-    }
-
     return knownTeachers;
   },
 
   async getProgress() {
     const res = await request('/api/progress', { headers: getAuthHeaders() });
-    if (!res.ok) throw new Error('Failed to load learning progress');
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to load learning progress'));
     return res.json();
   },
 
   // Teacher Endpoints
   async getTeacherDashboard() {
     const res = await request('/api/teachers/dashboard', { headers: getAuthHeaders() });
-    if (!res.ok) throw new Error('Failed to load teacher dashboard');
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to load teacher dashboard'));
     return res.json();
   },
 
   async getClasses() {
     const res = await request('/api/teachers/classes', { headers: getAuthHeaders() });
-    if (!res.ok) throw new Error('Failed to load classes');
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to load classes'));
     return res.json();
   },
 
@@ -805,13 +1243,12 @@ if __name__ == '__main__':
       headers: getAuthHeaders(),
       body: JSON.stringify(data)
     });
-    if (!res.ok) throw new Error('Failed to create class cohort');
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to create class cohort'));
     return res.json();
   },
 
   async getDocumentJobs(teacherId = null) {
-    const userJson = typeof localStorage !== 'undefined' ? localStorage.getItem('accessed_auth_user') : null;
-    const currentUser = userJson ? JSON.parse(userJson) : null;
+    const currentUser = safeJsonParse(getStorageItem('accessed_auth_user'), null);
     const effectiveTeacherId = teacherId || (currentUser?.role?.toUpperCase() === 'TEACHER' ? currentUser.id : null);
 
     let list = [];
@@ -825,72 +1262,16 @@ if __name__ == '__main__':
         }
       }
     } catch (err) {
-      console.warn("getDocumentJobs remote note, falling back to database:", err);
+      console.warn("getDocumentJobs remote note:", err);
     }
 
-    // Direct Supabase query fallback for teacher's own documents
-    if (list.length === 0 && supabase && effectiveTeacherId) {
-      try {
-        const { data, error } = await supabase
-          .from('document_jobs')
-          .select('*')
-          .eq('teacher_id', effectiveTeacherId)
-          .order('uploaded_at', { ascending: false });
-
-        if (!error && Array.isArray(data)) {
-          list = data.map(job => {
-            const struct = job.extracted_structure || {};
-            const accessible = job.accessible_output || {};
-            const markdown = (typeof accessible === 'object' && accessible?.markdown_content)
-              ? accessible.markdown_content
-              : (typeof accessible === 'string' && accessible.length > 10)
-                ? accessible
-                : (struct.markdown || struct.overview || '');
-
-            const rawConcepts = struct.key_concepts || ['Curriculum Material'];
-            const cleanConcepts = Array.isArray(rawConcepts)
-              ? rawConcepts.map(c => typeof c === 'object' && c !== null ? (c.term || c.name || c.title || c.definition || '') : String(c)).filter(Boolean)
-              : ['Curriculum Material'];
-
-            const cleanPreview = (text) => {
-              if (!text) return 'Curriculum study notes verified for accessible learning.';
-              return text.replace(/#{1,6}\s*/g, '').replace(/\*{1,2}([^*]+)\*{1,2}/g, '$1').replace(/\s+/g, ' ').trim();
-            };
-
-            return {
-              id: job.id,
-              job_id: job.job_id,
-              file_name: job.file_name,
-              title: struct.title || job.file_name.replace(/\.[^/.]+$/, ""),
-              status: job.status,
-              teacher_id: job.teacher_id,
-              is_shared_with_students: job.is_shared_with_students !== false,
-              teacher_notes: job.teacher_notes || '',
-              extracted_markdown: markdown,
-              markdown_preview: (cleanPreview(markdown).slice(0, 260) + '...'),
-              file_url: job.file_url || struct.file_url || `/api/documents/${job.job_id}/file`,
-              download_url: job.download_url || struct.download_url || `/api/documents/${job.job_id}/download`,
-              file_size: job.file_size || struct.file_size || null,
-              mime_type: job.mime_type || struct.mime_type || null,
-              concepts_detected: cleanConcepts,
-              uploaded_at: job.uploaded_at
-            };
-          });
-        }
-      } catch (dbErr) {
-        console.error("Supabase direct getDocumentJobs fallback error:", dbErr);
-      }
-    }
-
-    // Attach file links and clean preview for remote list items too
     list = (Array.isArray(list) ? list : []).map(d => ({
       ...d,
-      file_url: d.file_url || `/api/documents/${d.job_id}/file`,
-      download_url: d.download_url || `/api/documents/${d.job_id}/download`,
+      file_url: resolveApiUrl(d.file_url || `/api/documents/${d.job_id}/file`),
+      download_url: resolveApiUrl(d.download_url || `/api/documents/${d.job_id}/download`),
       markdown_preview: (d.markdown_preview || d.extracted_markdown || '').replace(/#{1,6}\s*/g, '').replace(/\s+/g, ' ').trim().slice(0, 260) + '...'
     }));
 
-    // Strictly ensure no other teacher's documents leak into this teacher's view
     if (effectiveTeacherId) {
       return list.filter(d => String(d.teacher_id) === String(effectiveTeacherId));
     }
@@ -899,100 +1280,32 @@ if __name__ == '__main__':
 
   async getStudyDocuments(teacherId = null) {
     let result = [];
+    let backendSucceeded = false;
     try {
       const query = (teacherId && teacherId !== 'ALL') ? `?teacher_id=${encodeURIComponent(teacherId)}` : '';
       const res = await request(`/api/documents${query}`, { headers: getAuthHeaders() });
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
+        if (Array.isArray(data)) {
           result = data;
+          backendSucceeded = true;
         }
       }
     } catch (err) {
       console.warn("Remote documents endpoint note:", err);
     }
 
-    // Direct Supabase query fallback
-    if (result.length === 0 && supabase) {
-      try {
-        let q = supabase
-          .from('document_jobs')
-          .select('*')
-          .order('uploaded_at', { ascending: false });
-
-        if (teacherId && teacherId !== 'ALL') {
-          q = q.eq('teacher_id', teacherId);
-        }
-
-        const { data, error } = await q;
-        if (!error && Array.isArray(data)) {
-          result = data
-            .filter(job => ['READY', 'PUBLISHED', 'COMPLETED'].includes(job.status))
-            .map(job => {
-              const struct = job.extracted_structure || {};
-              const accessible = job.accessible_output || {};
-              const markdown = (typeof accessible === 'object' && accessible?.markdown_content)
-                ? accessible.markdown_content
-                : (typeof accessible === 'string' && accessible.length > 10)
-                  ? accessible
-                  : (struct.markdown || struct.overview || '');
-
-              const fileName = job.file_name || 'Study Document';
-              const title = struct.title || fileName.replace(/\.[^/.]+$/, "");
-
-              const rawConcepts = struct.key_concepts || ['Curriculum Study Guide', 'Inclusive Computing'];
-              const cleanConcepts = Array.isArray(rawConcepts)
-                ? rawConcepts.map(c => {
-                    if (typeof c === 'string') return c;
-                    if (typeof c === 'object' && c !== null) {
-                      return c.term || c.name || c.title || c.definition || '';
-                    }
-                    return String(c);
-                  }).filter(Boolean)
-                : ['Curriculum Study Guide'];
-
-              const cleanPreview = (text) => {
-                if (!text) return 'Pedagogical study notes reviewed and verified for accessible multi-sensory learning.';
-                return text.replace(/#{1,6}\s*/g, '').replace(/\*{1,2}([^*]+)\*{1,2}/g, '$1').replace(/\s+/g, ' ').trim();
-              };
-
-              return {
-                id: job.id,
-                job_id: job.job_id,
-                file_name: fileName,
-                title: title,
-                status: job.status,
-                teacher_id: job.teacher_id,
-                is_shared_with_students: job.is_shared_with_students !== false,
-                teacher_notes: job.teacher_notes || '',
-                extracted_markdown: markdown,
-                markdown_preview: (cleanPreview(markdown).slice(0, 260) + '...'),
-                file_url: job.file_url || struct.file_url || `/api/documents/${job.job_id}/file`,
-                download_url: job.download_url || struct.download_url || `/api/documents/${job.job_id}/download`,
-                file_size: job.file_size || struct.file_size || null,
-                mime_type: job.mime_type || struct.mime_type || null,
-                concepts_detected: cleanConcepts,
-                uploaded_at: job.uploaded_at
-              };
-            });
-        }
-      } catch (dbErr) {
-        console.error("Supabase direct study documents query error:", dbErr);
-      }
-    }
-
-    // Guarantee concepts_detected is always clean array and attach file links
     result = (Array.isArray(result) ? result : []).map(d => ({
       ...d,
-      file_url: d.file_url || `/api/documents/${d.job_id}/file`,
-      download_url: d.download_url || `/api/documents/${d.job_id}/download`,
+      file_url: resolveApiUrl(d.file_url || `/api/documents/${d.job_id}/file`),
+      download_url: resolveApiUrl(d.download_url || `/api/documents/${d.job_id}/download`),
       markdown_preview: (d.markdown_preview || d.extracted_markdown || '').replace(/#{1,6}\s*/g, '').replace(/\s+/g, ' ').trim().slice(0, 260) + '...',
       concepts_detected: Array.isArray(d.concepts_detected)
         ? d.concepts_detected.map(c => typeof c === 'object' && c !== null ? (c.term || c.name || c.title || c.definition || '') : String(c)).filter(Boolean)
         : ['Curriculum Study Guide']
     }));
 
-    if (result.length === 0) {
+    if (!backendSucceeded && result.length === 0) {
       result = SEED_STUDY_DOCS;
     }
 
@@ -1007,123 +1320,52 @@ if __name__ == '__main__':
     formData.append('file', file);
     if (courseId) formData.append('course_id', courseId);
 
-    const userJson = typeof localStorage !== 'undefined' ? localStorage.getItem('accessed_auth_user') : null;
-    const currentUser = userJson ? JSON.parse(userJson) : null;
-    const teacherId = currentUser?.id;
-
-    let job = null;
-    try {
-      const res = await request('/api/documents/upload', {
-        method: 'POST',
-        headers: getAuthHeaders(true),
-        body: formData
-      });
-      if (res.ok) {
-        job = await res.json();
-      }
-    } catch (err) {
-      console.warn("Upload endpoint note, using direct persistence fallback:", err);
+    const res = await request('/api/documents/upload', {
+      method: 'POST',
+      headers: getAuthHeaders(true),
+      body: formData
+    });
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, 'Document upload failed. Please check file format, size, and connection.'));
     }
-
-    // Direct Supabase persistence guarantee if remote endpoint was unavailable or returned error
-    if (!job && supabase && teacherId) {
-      try {
-        const jobId = `job-${Math.random().toString(36).substring(2, 10)}`;
-        const nowIso = new Date().toISOString();
-        const fallbackJob = {
-          job_id: jobId,
-          teacher_id: teacherId,
-          file_name: file.name,
-          status: 'NEEDS_REVIEW',
-          uploaded_at: nowIso,
-          updated_at: nowIso,
-          is_shared_with_students: true,
-          extracted_structure: {
-            title: file.name.replace(/\.[^/.]+$/, ""),
-            key_concepts: ['Curriculum Material', 'Uploaded Syllabus'],
-            suggested_quiz_questions: []
-          },
-          accessible_output: {
-            markdown_content: `# ${file.name.replace(/\.[^/.]+$/, "")}\n\n*Uploaded by educator for accessible multimodal curriculum review.*\n\n## Content Overview\nThis document is queued in your teacher workspace for full accessible review.`
-          }
-        };
-
-        const { data, error } = await supabase.from('document_jobs').insert(fallbackJob).select().single();
-        if (!error && data) {
-          job = {
-            id: data.id,
-            job_id: data.job_id,
-            file_name: data.file_name,
-            title: data.file_name.replace(/\.[^/.]+$/, ""),
-            status: data.status,
-            teacher_id: data.teacher_id,
-            is_shared_with_students: true,
-            teacher_notes: '',
-            extracted_markdown: data.accessible_output?.markdown_content || '',
-            markdown_preview: 'Document uploaded to workspace.',
-            concepts_detected: ['Curriculum Material', 'Uploaded Syllabus'],
-            uploaded_at: data.uploaded_at
-          };
-        }
-      } catch (dbErr) {
-        console.error("Direct upload fallback error:", dbErr);
-      }
-    }
-
-    if (!job) {
-      throw new Error("Document upload failed. Please verify network connection.");
-    }
-    return job;
+    const job = await res.json();
+    return {
+      ...job,
+      file_url: resolveApiUrl(job.file_url || `/api/documents/${job.job_id}/file`),
+      download_url: resolveApiUrl(job.download_url || `/api/documents/${job.job_id}/download`)
+    };
   },
 
   async reviewDocument(jobId, updates) {
-    let result = null;
-    try {
-      const res = await request(`/api/documents/${jobId}/review`, {
-        method: 'PUT',
-        headers: getAuthHeaders(),
-        body: JSON.stringify(updates)
-      });
-      if (res.ok) {
-        result = await res.json();
-      }
-    } catch (err) {
-      console.warn("reviewDocument backend note:", err);
+    const res = await request(`/api/documents/${encodeURIComponent(jobId)}/review`, {
+      method: 'PUT',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(updates)
+    });
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, 'Failed to save document review.'));
     }
-
-    // Direct Supabase persistence guarantee
-    if (supabase) {
-      try {
-        const updatePayload = {
-          status: updates.status || 'READY',
-          updated_at: new Date().toISOString()
-        };
-        if (updates.teacher_notes) updatePayload.teacher_notes = updates.teacher_notes;
-        if (updates.extracted_markdown) {
-          updatePayload.accessible_output = { markdown_content: updates.extracted_markdown };
-        }
-        await supabase.from('document_jobs').update(updatePayload).eq('job_id', jobId);
-      } catch (dbErr) {
-        console.warn("Supabase direct review update note:", dbErr);
-      }
-    }
-
-    return result || { job_id: jobId, ...updates };
+    const job = await res.json();
+    return {
+      ...job,
+      file_url: resolveApiUrl(job.file_url || `/api/documents/${job.job_id}/file`),
+      download_url: resolveApiUrl(job.download_url || `/api/documents/${job.job_id}/download`)
+    };
   },
 
   async publishDocument(jobId) {
-    const res = await request(`/api/documents/${jobId}/publish`, {
+    const res = await request(`/api/documents/${encodeURIComponent(jobId)}/publish`, {
       method: 'POST',
       headers: getAuthHeaders()
     });
-    if (!res.ok) throw new Error('Failed to publish document');
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to publish document'));
     return res.json();
   },
 
   // Accessibility Preferences
   async getPreferences() {
     const res = await request('/api/accessibility/preferences', { headers: getAuthHeaders() });
-    if (!res.ok) throw new Error('Failed to fetch preferences');
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to fetch preferences'));
     return res.json();
   },
 
@@ -1133,7 +1375,127 @@ if __name__ == '__main__':
       headers: getAuthHeaders(),
       body: JSON.stringify(updates)
     });
-    if (!res.ok) throw new Error('Failed to update preferences');
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to update preferences'));
+    return res.json();
+  },
+
+  // Bookmarks, Notes, Revision & Contact (M-12)
+  async createBookmark({ lesson_id, lesson_title = '', section = null }) {
+    try {
+      const res = await request('/api/progress/bookmarks', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ lesson_id, lesson_title, section })
+      });
+      if (res.ok) return res.json();
+      if (res.status >= 400 && res.status < 500 && res.status !== 401) {
+        throw new Error(await parseErrorMessage(res, 'Failed to save bookmark.'));
+      }
+    } catch (err) {
+      if (err?.message && err.message !== 'All backend hosts are currently unreachable.') throw err;
+    }
+
+    const existing = safeJsonParse(getStorageItem('accessed_local_bookmarks'), []);
+    const list = Array.isArray(existing) ? existing : [];
+    const found = list.find(b => String(b.lesson_id) === String(lesson_id));
+    if (found) return { ...found, localOnly: true };
+    const created = {
+      id: `bm-${Date.now()}`,
+      lesson_id,
+      lesson_title,
+      section,
+      created_at: new Date().toISOString(),
+      localOnly: true
+    };
+    list.unshift(created);
+    setStorageItem('accessed_local_bookmarks', JSON.stringify(list));
+    return created;
+  },
+
+  async deleteBookmark(idOrLessonId) {
+    try {
+      const res = await request(`/api/progress/bookmarks/${encodeURIComponent(idOrLessonId)}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      });
+      if (res.ok) return res.json();
+    } catch {
+      // offline fallback
+    }
+    const existing = safeJsonParse(getStorageItem('accessed_local_bookmarks'), []);
+    if (Array.isArray(existing)) {
+      const filtered = existing.filter(
+        b => String(b.id) !== String(idOrLessonId) && String(b.lesson_id) !== String(idOrLessonId)
+      );
+      setStorageItem('accessed_local_bookmarks', JSON.stringify(filtered));
+    }
+    return { status: 'deleted', id: idOrLessonId, localOnly: true };
+  },
+
+  async createNote({ lesson_id, lesson_title = '', content }) {
+    try {
+      const res = await request('/api/progress/notes', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ lesson_id, lesson_title, content })
+      });
+      if (res.ok) return res.json();
+      if (res.status >= 400 && res.status < 500 && res.status !== 401) {
+        throw new Error(await parseErrorMessage(res, 'Failed to save learning note.'));
+      }
+    } catch (err) {
+      if (err?.message && err.message !== 'All backend hosts are currently unreachable.') throw err;
+    }
+    const existing = safeJsonParse(getStorageItem('accessed_local_notes'), []);
+    const list = Array.isArray(existing) ? existing : [];
+    const created = {
+      id: `note-${Date.now()}`,
+      lesson_id,
+      lesson_title,
+      content,
+      created_at: new Date().toISOString(),
+      localOnly: true
+    };
+    list.unshift(created);
+    setStorageItem('accessed_local_notes', JSON.stringify(list));
+    return created;
+  },
+
+  async createRevisionItem({ course_title = '', topic, reason, recommended_action }) {
+    const res = await request('/api/progress/revision', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ course_title, topic, reason, recommended_action })
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to add revision item.'));
+    return res.json();
+  },
+
+  async toggleRevisionItem(itemId) {
+    try {
+      const res = await request(`/api/progress/revision/${encodeURIComponent(itemId)}/toggle`, {
+        method: 'POST',
+        headers: getAuthHeaders()
+      });
+      if (res.ok) return res.json();
+      if (res.status >= 400 && res.status < 500 && res.status !== 401) {
+        throw new Error(await parseErrorMessage(res, 'Failed to update revision status.'));
+      }
+    } catch (err) {
+      if (err?.message && err.message !== 'All backend hosts are currently unreachable.') throw err;
+    }
+    return { id: itemId, toggled: true, localOnly: true };
+  },
+
+  async submitContact({ name, email, role, message }) {
+    const res = await request('/api/contact', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, email, role, message })
+    });
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, 'Unable to send message right now.'));
+    }
     return res.json();
   }
 };

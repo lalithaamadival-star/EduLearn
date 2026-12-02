@@ -1,12 +1,18 @@
 import React, { useState } from 'react';
+import { api } from '../../services/api';
+import { useToast } from '../../components/common/ToastContext';
 import { Button } from '../../components/ui/Button';
 import { SymbolIcon } from '../../components/ui/SymbolIcon';
-import { Send, CheckCircle2 } from 'lucide-react';
+import { Send, CheckCircle2, AlertCircle } from 'lucide-react';
 import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOrientationContext';
 
 export function ContactPage() {
+  const toast = useToast();
   const { announce } = useAuditoryOrientation();
   const [submitted, setSubmitted] = useState(false);
+  const [ticketId, setTicketId] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState(null);
   const [formData, setFormData] = useState({
     name: '',
     email: '',
@@ -16,10 +22,29 @@ export function ContactPage() {
     message: ''
   });
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    setSubmitted(true);
-    announce("Contact inquiry submitted successfully. Our accessibility team will respond via your preferred contact channel.", "polite");
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const res = await api.submitContact({
+        name: formData.name.trim(),
+        email: formData.email.trim(),
+        role: `${formData.reason} (${formData.preferredContact})`,
+        message: `${formData.organization ? `[Org: ${formData.organization}] ` : ''}${formData.message.trim()}`
+      });
+      setTicketId(res?.ticket_id || null);
+      setSubmitted(true);
+      toast.success('Contact inquiry submitted!');
+      announce('Contact inquiry submitted successfully. Our accessibility team will respond via your preferred contact channel.', 'polite');
+    } catch (err) {
+      const msg = err?.message || 'Unable to submit inquiry. Please retry.';
+      setSubmitError(msg);
+      toast.error(msg);
+      announce(msg, 'assertive');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -65,6 +90,9 @@ export function ContactPage() {
             <div className="p-8 rounded-2xl bg-emerald-950/30 border border-emerald-700/50 space-y-4 text-center">
               <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
               <h2 className="text-xl font-bold text-white">Inquiry Received</h2>
+              {ticketId && (
+                <div className="text-2xs font-mono text-emerald-300">Reference Ticket: {ticketId}</div>
+              )}
               <p className="text-xs text-slate-300 max-w-md mx-auto">
                 Thank you for reaching out. Your inquiry has been routed to our academic accessibility solutions team. We will review your message and reply via {formData.preferredContact}.
               </p>
@@ -139,13 +167,14 @@ export function ContactPage() {
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <label htmlFor="contact-pref" className="block text-xs font-semibold text-slate-200">
+              <fieldset className="space-y-1.5">
+                <legend className="block text-xs font-semibold text-slate-200">
                   Preferred Contact Method
-                </label>
+                </legend>
                 <div className="flex items-center gap-6 text-xs text-slate-300 pt-1">
-                  <label className="flex items-center gap-2 cursor-pointer">
+                  <label htmlFor="contact-pref-email" className="flex items-center gap-2 cursor-pointer">
                     <input
+                      id="contact-pref-email"
                       type="radio"
                       name="contact-method"
                       value="email"
@@ -154,8 +183,9 @@ export function ContactPage() {
                     />
                     <span>Email Response</span>
                   </label>
-                  <label className="flex items-center gap-2 cursor-pointer">
+                  <label htmlFor="contact-pref-video" className="flex items-center gap-2 cursor-pointer">
                     <input
+                      id="contact-pref-video"
                       type="radio"
                       name="contact-method"
                       value="video"
@@ -165,7 +195,7 @@ export function ContactPage() {
                     <span>Video / Screen-share Consultation</span>
                   </label>
                 </div>
-              </div>
+              </fieldset>
 
               <div className="space-y-1.5">
                 <label htmlFor="contact-message" className="block text-xs font-semibold text-slate-200">
@@ -182,7 +212,14 @@ export function ContactPage() {
                 />
               </div>
 
-              <Button type="submit" variant="primary" size="md" icon={Send} className="w-full sm:w-auto">
+              {submitError && (
+                <div role="alert" className="p-3 rounded-lg bg-rose-950/60 border border-rose-700 text-xs text-rose-200 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                  <span>{submitError}</span>
+                </div>
+              )}
+
+              <Button type="submit" variant="primary" size="md" loading={submitting} icon={Send} className="w-full sm:w-auto">
                 Submit Inquiry
               </Button>
             </form>

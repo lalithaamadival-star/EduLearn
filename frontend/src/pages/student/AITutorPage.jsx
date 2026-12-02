@@ -30,10 +30,14 @@ export function AITutorPage() {
     {
       id: 'msg-welcome',
       role: 'assistant',
-      content: "### Welcome to your AccessEd AI Tutor! 🎓\n\nI am grounded in your active course: **Python Fundamentals & Memory Architecture**.\n\n- **Interactive Explanations:** Ask any programming question and get step-by-step breakdowns.\n- **Concrete Code Snippets:** Ready-to-copy code snippets with syntax explanations.\n- **Auditory Learning:** Every answer is announced aloud using natural speech.\n\nWhat concept would you like to explore today?",
-      provider: "AccessEd Intelligence"
+      content: "### Welcome to your AccessEd AI Tutor!\n\nI am grounded in your active learning workspace.\n\n- **Interactive Explanations:** Ask any concept question and get step-by-step breakdowns.\n- **Concrete Code Snippets:** Ready-to-copy code examples with explanations.\n- **Auditory Learning:** Enable automated voice replies or click **Read Aloud** on any answer.\n\nWhat concept would you like to explore today?",
+      provider: 'AccessEd Intelligence'
     }
   ]);
+  const [activeContext, setActiveContext] = useState({
+    course_title: 'Inclusive Curriculum',
+    lesson_title: 'Active Lesson Workspace'
+  });
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
@@ -41,6 +45,18 @@ export function AITutorPage() {
 
   const messagesEndRef = useRef(null);
   const recognitionRef = useRef(null);
+  const sentInitialPromptRef = useRef(false);
+
+  useEffect(() => {
+    api.getStudentDashboard().then((dash) => {
+      if (dash?.continue_learning) {
+        setActiveContext({
+          course_title: dash.continue_learning.course_title || 'Inclusive Curriculum',
+          lesson_title: dash.continue_learning.lesson_title || 'Active Lesson Workspace'
+        });
+      }
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     updateOrientation({
@@ -49,45 +65,57 @@ export function AITutorPage() {
       actions: ['Type question', 'Use voice input', 'Request cognitive simplification', 'Listen to audio response']
     });
 
-    if (initialPrompt) {
+    if (initialPrompt && !sentInitialPromptRef.current) {
+      sentInitialPromptRef.current = true;
       sendMessage(initialPrompt);
     }
-  }, []);
+  }, [initialPrompt, updateOrientation]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  // Browser Speech-to-Text Setup
+  // Browser Speech-to-Text Setup with unmount/language cleanup
   useEffect(() => {
-    if (typeof window !== 'undefined' && ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)) {
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      const recognizer = new SpeechRecognition();
-      recognizer.continuous = false;
-      recognizer.interimResults = true;
-      recognizer.lang = preferences.selected_language || 'en-US';
-
-      recognizer.onresult = (event) => {
-        const transcript = Array.from(event.results)
-          .map(res => res[0].transcript)
-          .join('');
-        setInputText(transcript);
-      };
-
-      recognizer.onerror = (event) => {
-        console.warn('Speech recognition error:', event.error);
-        setIsListening(false);
-        announce("Voice input stopped.", "polite");
-      };
-
-      recognizer.onend = () => {
-        setIsListening(false);
-        announce("Voice transcription ready for review. You can edit text before submitting.", "polite");
-      };
-
-      recognitionRef.current = recognizer;
+    if (typeof window === 'undefined' || (!('SpeechRecognition' in window) && !('webkitSpeechRecognition' in window))) {
+      recognitionRef.current = null;
+      return;
     }
-  }, [preferences.selected_language]);
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const recognizer = new SpeechRecognition();
+    recognizer.continuous = false;
+    recognizer.interimResults = true;
+    recognizer.lang = preferences.selected_language === 'kn' ? 'kn-IN' : preferences.selected_language === 'hi' ? 'hi-IN' : 'en-US';
+
+    recognizer.onresult = (event) => {
+      const transcript = Array.from(event.results)
+        .map((res) => res[0].transcript)
+        .join('');
+      setInputText(transcript);
+    };
+
+    recognizer.onerror = (event) => {
+      console.warn('Speech recognition error:', event.error);
+      setIsListening(false);
+      announce('Voice input stopped.', 'polite');
+    };
+
+    recognizer.onend = () => {
+      setIsListening(false);
+      announce('Voice transcription ready for review. You can edit text before submitting.', 'polite');
+    };
+
+    recognitionRef.current = recognizer;
+    return () => {
+      try {
+        recognizer.abort?.();
+        recognizer.stop?.();
+      } catch {}
+      recognitionRef.current = null;
+      setIsListening(false);
+    };
+  }, [preferences.selected_language, announce]);
 
   const toggleVoiceInput = () => {
     if (!recognitionRef.current) {
@@ -129,10 +157,10 @@ export function AITutorPage() {
         message: textToSend,
         history,
         context: {
-          course_title: "Python Fundamentals & Memory Architecture",
-          lesson_title: "Variables, Data Types and Memory References",
+          course_title: activeContext.course_title,
+          lesson_title: activeContext.lesson_title,
           selected_language: preferences.selected_language,
-          accessibility_mode: preferences.high_contrast ? "high_contrast" : "standard"
+          accessibility_mode: preferences.high_contrast ? 'high_contrast' : 'standard'
         }
       });
 
@@ -142,11 +170,10 @@ export function AITutorPage() {
         content: res.content,
         provider: res.provider_used
       };
-      setMessages(prev => [...prev, assistantMessage]);
+      setMessages((prev) => [...prev, assistantMessage]);
 
-      // Speak actual response via Microsoft Edge Neural TTS
       const spokenText = cleanSpokenText(res.content, 900);
-      announce(spokenText, "polite", true);
+      announce(spokenText, 'polite', Boolean(preferences.read_ai_responses_aloud));
     } catch (err) {
       setMessages(prev => [
         ...prev,
@@ -186,7 +213,7 @@ export function AITutorPage() {
           <div>
             <span className="text-2xs font-mono uppercase text-indigo-400 font-bold">Active Educational Context</span>
             <div className="text-xs font-semibold text-slate-200">
-              Python Fundamentals • Variables & Memory
+              {activeContext.course_title} • {activeContext.lesson_title}
             </div>
           </div>
         </div>

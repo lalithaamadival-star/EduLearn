@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 import json
 import re
 from app.models.schemas import (
@@ -15,6 +15,20 @@ from app.core.security import get_current_user, require_role
 
 router = APIRouter(prefix="/api/ai", tags=["Contextual AI Engine"])
 
+
+def _sanitize_history(raw_history: Optional[List[Dict[str, str]]]) -> List[Dict[str, str]]:
+    """Allows only user/assistant turns to prevent client-injected system prompts."""
+    cleaned: List[Dict[str, str]] = []
+    for item in (raw_history or [])[-20:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        content = item.get("content")
+        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+            cleaned.append({"role": role, "content": content.strip()[:4000]})
+    return cleaned
+
+
 @router.post("/chat", response_model=AIResponse)
 async def chat_with_tutor(req: AIChatRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """
@@ -22,8 +36,8 @@ async def chat_with_tutor(req: AIChatRequest, user: Dict[str, Any] = Depends(get
     Knows the student, current course, active lesson, quiz score, language, and accessibility mode.
     Gracefully falls back between Groq -> OpenRouter -> Pedagogical engine without exposing errors.
     """
-    history = req.history or []
-    messages = history + [{"role": "user", "content": req.message}]
+    history = _sanitize_history(req.history)
+    messages = history + [{"role": "user", "content": (req.message or "").strip()[:4000]}]
 
     response_data = await ai_orchestrator.get_response(
         messages=messages,
@@ -31,7 +45,6 @@ async def chat_with_tutor(req: AIChatRequest, user: Dict[str, Any] = Depends(get
         action=req.action or "chat"
     )
 
-    # Generate suggested follow-ups
     suggested = [
         "Can you give me an everyday real-world example?",
         "How would this appear in an actual coding problem?",
@@ -48,44 +61,61 @@ async def chat_with_tutor(req: AIChatRequest, user: Dict[str, Any] = Depends(get
         audio_transcript=response_data["content"]
     )
 
+
 @router.post("/simplify", response_model=AIResponse)
 async def simplify_content(req: AISimplifyRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """
     Simplifies educational content into plain language with lower cognitive load.
     """
+    reading_level = req.target_reading_level or "middle_school"
+    language = req.language or "en"
     system_prompt = (
         "You are an expert cognitive accessibility educator. "
-        "Take the following technical lesson text and rewrite it in plain, clear, accessible language. "
-        "Use bullet points, short clear sentences, and clear everyday metaphors. "
-        "Do not sacrifice technical truth, but eliminate jargon and convoluted syntax."
+        f"Rewrite the technical lesson text in plain, clear language tailored to a '{reading_level}' reading level "
+        f"and respond in language code '{language}'. "
+        "Use bullet points, short clear sentences, and everyday metaphors while preserving technical accuracy."
     )
     messages = [{"role": "user", "content": req.content}]
-    result = await ai_orchestrator.get_response(messages=messages, system_prompt_override=system_prompt)
+    result = await ai_orchestrator.get_response(
+        messages=messages,
+        action="simplify",
+        system_prompt_override=system_prompt
+    )
 
     return AIResponse(
         content=result["content"],
+        simplified_content=result["content"],
         provider_used=result["provider"],
         tokens_used=result.get("tokens", 0)
     )
+
 
 @router.post("/summarize", response_model=AIResponse)
 async def summarize_content(req: AISummarizeRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """
     Extracts key takeaways and structural summary for rapid revision.
     """
+    fmt = req.format or "bullet_points"
+    max_words = req.max_words or 200
     system_prompt = (
         "You are the AccessEd Curriculum Summarizer. "
-        "Condense the following lesson text into high-impact key takeaways. "
+        f"Condense the following lesson text into high-impact key takeaways formatted as '{fmt}' "
+        f"in approximately {max_words} words or fewer. "
         "Focus on core principles, common pitfalls, and practical heuristics."
     )
     messages = [{"role": "user", "content": req.content}]
-    result = await ai_orchestrator.get_response(messages=messages, system_prompt_override=system_prompt)
+    result = await ai_orchestrator.get_response(
+        messages=messages,
+        action="summarize",
+        system_prompt_override=system_prompt
+    )
 
     return AIResponse(
         content=result["content"],
         provider_used=result["provider"],
         tokens_used=result.get("tokens", 0)
     )
+
 
 @router.post("/teacher-assist", response_model=AIResponse)
 async def teacher_assist(
@@ -97,22 +127,30 @@ async def teacher_assist(
     Assists in lesson outlines, simplification, practice questions, and accessibility audits.
     CRITICAL: Never automatically publishes. Returned for teacher review.
     """
+    task_type = req.task_type or "lesson_outline"
+    grade_level = req.target_grade_level or "undergraduate"
+    language = req.language or "en"
     system_prompt = (
         "You are the AccessEd Teacher AI Co-pilot.\n"
-        "Generate high-quality, inclusive pedagogical draft material based on the teacher's prompt.\n"
+        f"Generate high-quality, inclusive pedagogical draft material for task type '{task_type}', "
+        f"audience level '{grade_level}', and language code '{language}'.\n"
         "Strict Structural Requirements:\n"
         "1. Structure drafts with clean markdown headings (e.g. '### 1. Pedagogical Objective', '### 2. Core Mental Model & Analogy', '### 3. Concrete Example').\n"
         "2. Include bulleted lists with bold prefix keywords for scannability.\n"
         "3. Provide code examples in fenced blocks with language tags (```python ... ```) where applicable.\n"
         "4. Include explicit accessibility adaptations for blind, low-vision, or neurodivergent students.\n"
         "5. Conclude with a '### 💡 Key Takeaway & Assessment Suggestion' card.\n"
-        "6. Ensure the draft is polished, professional, and ready for educator review."
+        "6. Ensure the draft is polished and ready for educator review."
     )
     messages = [{"role": "user", "content": req.prompt}]
     if req.lesson_content:
         messages.append({"role": "user", "content": f"Reference Content:\n{req.lesson_content}"})
 
-    result = await ai_orchestrator.get_response(messages=messages, system_prompt_override=system_prompt)
+    result = await ai_orchestrator.get_response(
+        messages=messages,
+        action="pedagogy",
+        system_prompt_override=system_prompt
+    )
 
     return AIResponse(
         content=result["content"],

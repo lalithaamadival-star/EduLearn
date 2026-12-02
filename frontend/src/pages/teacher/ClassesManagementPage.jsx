@@ -1,18 +1,32 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { api } from '../../services/api';
+import { useToast } from '../../components/common/ToastContext';
 import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOrientationContext';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
 import { Modal } from '../../components/ui/Modal';
-import { Users, Plus, UserCheck, ShieldCheck } from 'lucide-react';
+import { Users, Plus, UserCheck, ShieldCheck, AlertTriangle, RotateCcw } from 'lucide-react';
 
 export function ClassesManagementPage() {
+  const toast = useToast();
   const { announce, updateOrientation } = useAuditoryOrientation();
   const [classes, setClasses] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newCode, setNewCode] = useState('');
+
+  const loadClasses = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    api.getClasses().then((data) => {
+      setClasses(Array.isArray(data) ? data : []);
+    }).catch((err) => {
+      setError(err?.message || 'Unable to load class cohorts.');
+      announce('Failed to load class cohorts.', 'assertive');
+    }).finally(() => setLoading(false));
+  }, [announce]);
 
   useEffect(() => {
     updateOrientation({
@@ -20,10 +34,8 @@ export function ClassesManagementPage() {
       section: 'Class Management',
       actions: ['Create new class cohort', 'View enrolled student accessibility preferences', 'Audit student mastery']
     });
-    api.getClasses().then(data => {
-      setClasses(data);
-    }).finally(() => setLoading(false));
-  }, []);
+    loadClasses();
+  }, [updateOrientation, loadClasses]);
 
   const handleCreateClass = async (e) => {
     e.preventDefault();
@@ -32,20 +44,35 @@ export function ClassesManagementPage() {
       const created = await api.createClass({
         title: newTitle.trim(),
         code: newCode.trim() || undefined,
-        academic_term: "Fall 2026"
+        academic_term: 'Fall 2026'
       });
-      setClasses(prev => [created, ...prev]);
+      setClasses((prev) => [created, ...prev]);
       setCreateModalOpen(false);
       setNewTitle('');
       setNewCode('');
+      toast.success(`Created class cohort "${created.title}".`);
       announce(`Created new class cohort: ${newTitle}.`, 'polite');
     } catch (err) {
-      announce("Failed to create class cohort. Please retry.", "assertive");
+      toast.error(err?.message || 'Failed to create class cohort.');
+      announce('Failed to create class cohort. Please retry.', 'assertive');
     }
   };
 
   if (loading) {
     return <div className="p-12 animate-pulse text-xs text-slate-400">Loading class cohorts...</div>;
+  }
+
+  if (error) {
+    return (
+      <div className="max-w-xl mx-auto py-16 text-center space-y-4">
+        <AlertTriangle className="w-10 h-10 text-amber-400 mx-auto" />
+        <h2 className="text-lg font-bold text-white">Class Cohorts Unavailable</h2>
+        <p className="text-xs text-slate-400">{error}</p>
+        <Button variant="accent" size="sm" icon={RotateCcw} onClick={loadClasses}>
+          Retry Loading Classes
+        </Button>
+      </div>
+    );
   }
 
   return (
@@ -112,7 +139,7 @@ export function ClassesManagementPage() {
                         <div className="space-y-0.5">
                           <div className="font-semibold text-slate-100 flex items-center gap-2">
                             <span>{stu.full_name}</span>
-                            <span className="text-3xs px-1.5 py-0.2 rounded bg-indigo-950 text-indigo-300 border border-indigo-800 font-mono">
+                            <span className="text-3xs px-1.5 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-800 font-mono">
                               {stu.organization || 'Student'}
                             </span>
                           </div>

@@ -15,14 +15,7 @@ import {
   Sparkles,
   Volume2,
   VolumeX,
-  Clock,
   Eye,
-  CheckCircle2,
-  RotateCcw,
-  ExternalLink,
-  Download,
-  ChevronRight,
-  FileCode,
   Printer,
   Copy
 } from 'lucide-react';
@@ -30,14 +23,13 @@ import { useToast } from '../../components/common/ToastContext';
 import {
   cleanDocumentText,
   copyDocumentText,
-  downloadDocumentFile,
-  printOrSaveDocument
+  downloadDocumentFile
 } from '../../utils/documentUtils';
 
 export function StudentDocumentsPage() {
   const { user, setSelectedTeacher } = useAuth();
   const toast = useToast();
-  const { announce, updateOrientation } = useAuditoryOrientation();
+  const { announce, updateOrientation, speakDocumentText, stopCurrentAudio } = useAuditoryOrientation();
 
   const [documents, setDocuments] = useState([]);
   const [teachers, setTeachers] = useState([]);
@@ -45,9 +37,15 @@ export function StudentDocumentsPage() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeDoc, setActiveDoc] = useState(null);
-  const [docViewMode, setDocViewMode] = useState('accessible'); // 'accessible' | 'original'
+  const [docViewMode, setDocViewMode] = useState('accessible');
   const [isReading, setIsReading] = useState(false);
   const [switching, setSwitching] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      stopCurrentAudio();
+    };
+  }, [stopCurrentAudio]);
 
   useEffect(() => {
     updateOrientation({
@@ -109,32 +107,21 @@ export function StudentDocumentsPage() {
     }
   };
 
-  // TTS Speech Reader
+  // TTS Speech Reader coordinated via single-channel orientation context
   const handleToggleTTS = (text) => {
-    if (!('speechSynthesis' in window)) {
-      announce("Text-to-speech is not supported in this browser.", "assertive");
-      return;
-    }
-
     if (isReading) {
-      window.speechSynthesis.cancel();
+      stopCurrentAudio();
       setIsReading(false);
-      announce("Audio playback stopped.", "polite");
+      announce('Audio playback stopped.', 'polite', false);
     } else {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 0.95;
-      utterance.onend = () => setIsReading(false);
-      utterance.onerror = () => setIsReading(false);
-      window.speechSynthesis.speak(utterance);
       setIsReading(true);
-      announce("Reading study document aloud.", "polite");
+      speakDocumentText(text, () => setIsReading(false));
     }
   };
 
   const handleCloseModal = () => {
-    if (isReading && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (isReading) {
+      stopCurrentAudio();
       setIsReading(false);
     }
     setActiveDoc(null);
@@ -225,9 +212,11 @@ export function StudentDocumentsPage() {
           <div className="space-y-1">
             <h3 className="text-base font-bold text-white">No Study Documents Found</h3>
             <p className="text-xs text-slate-400 max-w-md mx-auto">
-              {currentTeacherObj
-                ? `Instructor ${currentTeacherObj.full_name} has not uploaded study documents yet. Switch educators above or check back later.`
-                : 'No study materials match your search query.'}
+              {searchQuery.trim()
+                ? `No study documents match "${searchQuery.trim()}". Try clearing the search filter.`
+                : currentTeacherObj
+                  ? `Instructor ${currentTeacherObj.full_name} has not uploaded study documents yet. Switch educators above or check back later.`
+                  : 'No study materials have been published yet.'}
             </p>
           </div>
           {teachers.length > 1 && (
@@ -303,9 +292,9 @@ export function StudentDocumentsPage() {
                     </div>
                   )}
 
-                  {/* Text Preview - Cleaned without any '#' markers */}
+                  {/* Text Preview - Cleaned of '#' and bold markers */}
                   <p className="text-xs text-slate-300 line-clamp-3 leading-relaxed bg-slate-950/60 p-2.5 rounded-xl border border-slate-850">
-                    {stripMarkdownHashes(previewText)}
+                    {cleanDocumentText(stripMarkdownHashes(previewText))}
                   </p>
                 </div>
 
@@ -522,7 +511,7 @@ export function StudentDocumentsPage() {
               <div
                 tabIndex="0"
                 aria-label="Study document content reading viewport"
-                className="p-5 max-h-[55vh] overflow-y-auto rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs sm:text-sm leading-relaxed space-y-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                className="print-document-target p-5 max-h-[55vh] overflow-y-auto rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs sm:text-sm leading-relaxed space-y-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
               >
                 <StructuredContentRenderer
                   rawContent={stripMarkdownHashes(activeDoc.extracted_markdown || activeDoc.markdown_preview || 'No text extracted for this document.')}

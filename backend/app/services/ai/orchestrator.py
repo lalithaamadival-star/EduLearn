@@ -27,16 +27,25 @@ class AIOrchestrator:
 
         if context:
             base_prompt += "\n--- ACTIVE EDUCATIONAL CONTEXT ---\n"
+            if context.student_id:
+                base_prompt += f"Learner Reference ID: {context.student_id}\n"
             if context.course_title:
-                base_prompt += f"Course: {context.course_title}\n"
+                base_prompt += f"Course: {context.course_title}" + (f" ({context.course_id})" if context.course_id else "") + "\n"
+            elif context.course_id:
+                base_prompt += f"Course ID: {context.course_id}\n"
             if context.module_title:
-                base_prompt += f"Module: {context.module_title}\n"
+                base_prompt += f"Module: {context.module_title}" + (f" ({context.module_id})" if context.module_id else "") + "\n"
+            elif context.module_id:
+                base_prompt += f"Module ID: {context.module_id}\n"
             if context.lesson_title:
-                base_prompt += f"Current Lesson: {context.lesson_title}\n"
+                base_prompt += f"Current Lesson: {context.lesson_title}" + (f" ({context.lesson_id})" if context.lesson_id else "") + "\n"
+            elif context.lesson_id:
+                base_prompt += f"Lesson ID: {context.lesson_id}\n"
             if context.lesson_content:
-                # Add snippet of lesson
                 snippet = context.lesson_content[:1200]
                 base_prompt += f"Lesson Excerpt:\n\"\"\"{snippet}\"\"\"\n"
+            if context.learning_progress_percent is not None:
+                base_prompt += f"Course Mastery Progress: {context.learning_progress_percent}%\n"
             if context.last_quiz_score:
                 base_prompt += f"Recent Quiz Mastery: {context.last_quiz_score}\n"
             if context.selected_language and context.selected_language != "en":
@@ -95,12 +104,18 @@ class AIOrchestrator:
                 logger.warning(f"{name} engine unavailable ({err}). Attempting partner engine failover.")
 
         # Contextual Offline Fallback (Zero crash guarantee)
-        last_user_msg = messages[-1]["content"] if messages else "Help me understand this lesson."
+        last_user_msg = ""
+        for msg in reversed(messages or []):
+            if isinstance(msg, dict) and isinstance(msg.get("content"), str) and msg["content"].strip():
+                last_user_msg = msg["content"].strip()
+                break
+        if not last_user_msg:
+            last_user_msg = "Help me understand this lesson."
         topic = (context and context.lesson_title) or "the current educational topic"
         
         content = (
             f"### 1. Conceptual Foundation: {topic}\n"
-            f"When examining **\"{last_user_msg.strip()}\"**, the core concept connects to how programs structure memory, reference bindings, and perform state transitions.\n\n"
+            f"When examining **\"{last_user_msg}\"**, the core concept connects to how programs structure memory, reference bindings, and perform state transitions.\n\n"
             f"### 2. Practical Application & Code Example\n"
             f"- **Object Allocation:** Every variable name in Python is a label bound to an object in heap memory.\n"
             f"- **Mutability Principle:** Immutable objects (integers, strings, tuples) cannot be altered in-place. Mutable objects (lists, dictionaries) can change their contents without changing memory address.\n\n"
@@ -122,5 +137,9 @@ class AIOrchestrator:
             "model": "accessed-pedagogical-v1",
             "tokens": 120
         }
+
+    async def close(self):
+        await self.groq_provider.close()
+        await self.openrouter_provider.close()
 
 ai_orchestrator = AIOrchestrator()

@@ -1,0 +1,37 @@
+# Teacher Pages
+
+## Overview
+Implements the educator operational and curriculum authoring workspace rendered inside `TeacherLayout`, covering the operational dashboard, class cohort management, Gemini OCR document processing and study-guide publishing, lesson authoring with AI assistance, accessibility modality previewing, coursework/grading management, AI co-pilot quiz/assignment/outline generation, and pedagogical analytics.
+
+## Interface
+- `[ClassesManagementPage.jsx:ClassesManagementPage]`: Exported page component displaying teacher class cohorts and student accessibility metrics, plus a modal for creating new cohorts (`api.getClasses`, `api.createClass`).
+- `[DocumentProcessingPage.jsx:DocumentProcessingPage]`: Exported page component managing `.pdf`/`.docx`/`.pptx`/image uploads (`api.uploadDocument`), job polling/listing (`api.getDocumentJobs`), markdown review/editing (`api.reviewDocument`), publishing (`api.publishDocument`), suggested quiz export (`api.createQuiz`), clipboard copy (`copyDocumentText`), and file download (`downloadDocumentFile`).
+- `[LessonBuilderPage.jsx:LessonBuilderPage]`: Exported page component providing a markdown lesson editor and AI Co-pilot tools (`improve_explanation`, `simplify_content`, `generate_quiz_questions`, `audit_accessibility`) backed by `api.aiTeacherAssist`.
+- `[TeacherAccessibilityPreview.jsx:TeacherAccessibilityPreview]`: Exported client-side 8-mode accessibility simulator (`'normal'`, `'lightmode'`, `'screenreader'`, `'largetext'`, `'highcontrast'`, `'focusmode'`, `'audio'`, `'simplified'`) with `<AudioPlayer>` in `'audio'` mode.
+- `[TeacherAssignmentsPage.jsx:TeacherAssignmentsPage]` / `[TeacherAssignmentsPage.jsx:default]`: Exported named and default page component managing course/status/search filtering, KPI summaries, manual or AI-drafted assignment creation (`api.aiGenerateAssignment`, `api.createAssignment`), assignment deletion (`api.deleteAssignment`), and submission grading (`api.gradeAssignment`).
+- `[TeacherCurriculumPages.jsx:TeacherCoursesPage]`: Exported page component listing teacher courses (`api.getCourses`) and linking to `/teacher/lessons/new` and `/teacher/courses/${course.slug}`.
+- `[TeacherCurriculumPages.jsx:TeacherAIAssistantPage]`: Exported 3-tab (`'quiz'`, `'assignment'`, `'general'`) AI Co-pilot workspace generating, editing, and publishing quizzes (`api.aiTeacherAssist`, `api.createQuiz`) and assignments (`api.aiGenerateAssignment`, `api.createAssignment`) alongside general lesson outlines (`StructuredContentRenderer`, `cleanSpokenText`).
+- `[TeacherCurriculumPages.jsx:TeacherAnalyticsPage]`: Exported page component rendering static pedagogical modality distribution bars and conceptual friction-point cards.
+- `[TeacherDashboard.jsx:TeacherDashboard]`: Exported dashboard component fetching `api.getTeacherDashboard()` and rendering KPI cards, alerts, cohort table, recent submissions, and links to `/teacher/documents`, `/teacher/accessibility-preview`, `/teacher/classes`, `/teacher/assignments`, and alert routes.
+
+## Invariants
+- `[ClassesManagementPage.jsx:handleCreateClass]`: Blocks submission when `!newTitle.trim()`; sends `code: newCode.trim() || undefined` and `academic_term: "Fall 2026"` to `api.createClass`; defaults missing student organization to `'Student'`.
+- `[DocumentProcessingPage.jsx:handleFileUpload]`, `[DocumentProcessingPage.jsx:handleSaveReview]`, `[DocumentProcessingPage.jsx:handlePublish]`, `[DocumentProcessingPage.jsx:handlePushDocumentQuiz]`: File input restricts `accept` to `.pdf,.docx,.pptx,image/*` and disables during `uploading`; `loadJobs` coerces non-array responses to `[]`; `handleSaveReview` forces `status: 'READY'`; `handlePublish` transitions status to `'PUBLISHED'`; `handlePushDocumentQuiz` requires non-empty `suggested_quiz_questions`, sets `passing_score: 70`, and locks `docQuizPushed` after push; preview strips `#` via `stripMarkdownHashes`.
+- `[LessonBuilderPage.jsx:LessonBuilderPage]`: Disables all 4 AI action buttons while `loadingAi` is true; writes AI results to `aiDraft` so `content` mutates only upon `[LessonBuilderPage.jsx:handleAcceptAiDraft]`; `[LessonBuilderPage.jsx:handleSaveLesson]` toggles local `savedSuccess` (3000ms timeout) without persisting to a backend API.
+- `[TeacherAccessibilityPreview.jsx:TeacherAccessibilityPreview]`: Purely local `activeMode` state defaulting to `'normal'` across 8 modes with no API calls.
+- `[TeacherAssignmentsPage.jsx:TeacherAssignmentsPage]`: Coerces non-array course/assignment responses to `[]`; filters by course (`'ALL'` or stringified `course_id`), status (`'ALL' | 'ASSIGNED' | 'SUBMITTED' | 'GRADED'`), and substring query; requires non-empty `aiTopic.trim()` for AI drafting (switching `createMode` to `'manual'`); requires `newCourseId`, `newTitle.trim()`, and `newInstructions.trim()` for manual creation (`max_score` `10..500`); opens grading only for `'SUBMITTED'` or `'GRADED'` assignments (`score` `0..max_score`); requires `window.confirm` before `api.deleteAssignment`.
+- `[TeacherCurriculumPages.jsx:TeacherAIAssistantPage]`: Guards empty inputs in `handleGenerateGeneral`, `handleGenerateAIQuiz`, and `handleGenerateAIAssignment`; parses first `{[\s\S]*}` JSON block from quiz AI output with a 3-question fallback template (`passing_score: 70`) and normalizes options to `'single_choice'` with `opt-${oIdx + 1}` IDs; requires `selectedCourseId` before `handlePushAssignmentToStudents`; coerces `max_score` (`Number(...) || 100`) and converts `due_date` to ISO or `null`.
+- `[TeacherCurriculumPages.jsx:TeacherAnalyticsPage]`: Renders static telemetry (`42%`, `26%`, `18%`, `14%`) without API calls.
+- `[TeacherDashboard.jsx:TeacherDashboard]`: Blocks body rendering while `loading || !data`, requiring `data.analytics_quick_view` and `data.pending_document_jobs`; styles submission `Badge` as `'warning'` for `'SUBMITTED'` else `'success'`.
+
+## Side Effects
+- `[ClassesManagementPage.jsx:ClassesManagementPage]`: Calls `updateOrientation`, `api.getClasses()`, `api.createClass()`, and `announce`.
+- `[DocumentProcessingPage.jsx:DocumentProcessingPage]`: Calls `updateOrientation`, `api.getDocumentJobs`, `api.uploadDocument`, `api.reviewDocument`, `api.publishDocument`, `api.createQuiz`, `copyDocumentText`, `downloadDocumentFile`, `toast`, `announce`, and `console.error`.
+- `[LessonBuilderPage.jsx:LessonBuilderPage]`: Calls `api.aiTeacherAssist`, `announce`, and schedules a `3000`ms `setTimeout` in `handleSaveLesson`.
+- `[TeacherAccessibilityPreview.jsx:TeacherAccessibilityPreview]`: Mounts `<AudioPlayer>` when `activeMode === 'audio'`.
+- `[TeacherAssignmentsPage.jsx:TeacherAssignmentsPage]`: Calls `updateOrientation`, `api.getCourses`, `api.getAssignments`, `api.aiGenerateAssignment`, `api.createAssignment`, `api.gradeAssignment`, `window.confirm`, `api.deleteAssignment`, `toast`, `announce`, and `console.error`.
+- `[TeacherCurriculumPages.jsx:TeacherCoursesPage]`, `[TeacherCurriculumPages.jsx:TeacherAIAssistantPage]`, `[TeacherCurriculumPages.jsx:TeacherAnalyticsPage]`: Call `updateOrientation`, `api.getCourses`, `api.aiTeacherAssist`, `api.aiGenerateAssignment`, `api.createQuiz`, `api.createAssignment`, `navigator.clipboard.writeText`, `toast`, `announce`, and `console.warn`.
+- `[TeacherDashboard.jsx:TeacherDashboard]`: Calls `updateOrientation`, `api.getTeacherDashboard()`, and `announce`.
+
+## Verification
+- Run: `npm run lint && npm run build` (run from `frontend/`; no `test` script is defined in `frontend/package.json`)

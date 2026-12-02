@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { api } from '../../services/api';
+import { useToast } from '../../components/common/ToastContext';
 import { useAccessibility } from '../../features/accessibility/AccessibilityContext';
 import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOrientationContext';
 import { SymbolIcon } from '../../components/ui/SymbolIcon';
@@ -10,76 +11,90 @@ import { Drawer } from '../../components/ui/Drawer';
 import {
   Volume2,
   Sparkles,
-  Sliders,
   Bookmark,
   FileText,
   HelpCircle,
   CheckCircle2,
   ArrowRight,
-  Maximize2,
-  Minimize2,
-  Layers,
   Menu,
-  Languages,
-  BookOpen,
-  Copy,
-  Check
+  AlertTriangle,
+  RotateCcw
 } from 'lucide-react';
 import { StructuredContentRenderer, cleanSpokenText } from '../../components/common/StructuredContentRenderer';
 
-
 export function LessonReaderPage() {
   const { courseSlug, lessonSlug } = useParams();
-  const { preferences, updatePreference } = useAccessibility();
+  const toast = useToast();
+  const { preferences } = useAccessibility();
   const { announce, updateOrientation } = useAuditoryOrientation();
 
   const [lesson, setLesson] = useState(null);
   const [course, setCourse] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
-  // Multimodal presentation mode
-  // normal, simplified, summary, translated
   const [viewMode, setViewMode] = useState('normal');
   const [simplifiedContent, setSimplifiedContent] = useState('');
   const [summaryContent, setSummaryContent] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
 
-  // Mobile Drawers
   const [navDrawerOpen, setNavDrawerOpen] = useState(false);
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
 
-  // In-lesson note
   const [notes, setNotes] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
   const [noteSaved, setNoteSaved] = useState(false);
   const [isBookmarked, setIsBookmarked] = useState(false);
+  const [bookmarkId, setBookmarkId] = useState(null);
   const [isCompleted, setIsCompleted] = useState(false);
   const [lessonQuiz, setLessonQuiz] = useState(null);
 
-  // Quick In-lesson AI Chat
   const [aiQuery, setAiQuery] = useState('');
   const [aiResponses, setAiResponses] = useState([]);
   const [aiWaiting, setAiWaiting] = useState(false);
 
-  useEffect(() => {
+  const loadLesson = useCallback(() => {
     const activeSlug = lessonSlug || 'variables-and-memory';
     const activeCourseSlug = courseSlug || 'python-fundamentals';
 
     setLoading(true);
+    setError(null);
+    setViewMode('normal');
+    setSimplifiedContent('');
+    setSummaryContent('');
+    setNotes('');
+    setNoteSaved(false);
+    setIsBookmarked(false);
+    setBookmarkId(null);
+    setIsCompleted(false);
+    setAiResponses([]);
+    setLessonQuiz(null);
+
     Promise.all([
       api.getLesson(activeSlug),
       api.getCourse(activeCourseSlug),
-      api.listQuizzes().catch(() => [])
-    ]).then(([lessonData, courseData, allQuizzes]) => {
+      api.listQuizzes().catch(() => []),
+      api.getProgress().catch(() => null)
+    ]).then(([lessonData, courseData, allQuizzes, progressData]) => {
       setLesson(lessonData);
       setCourse(courseData);
       setSimplifiedContent(lessonData.content_simplified || '');
       setSummaryContent(lessonData.summary || '');
 
-      // Check if a quiz is associated with this lesson or course
-      const matchedQuiz = allQuizzes.find(q => String(q.lesson_id) === String(lessonData.id)) ||
-                          allQuizzes.find(q => String(q.lesson_id) === String(lessonData.slug)) ||
-                          (courseData?.id ? allQuizzes.find(q => String(q.course_id) === String(courseData.id)) : null);
+      const matchedQuiz =
+        (Array.isArray(allQuizzes) ? allQuizzes.find((q) => String(q.lesson_id) === String(lessonData.id)) : null) ||
+        (Array.isArray(allQuizzes) ? allQuizzes.find((q) => String(q.lesson_id) === String(lessonData.slug)) : null) ||
+        (courseData?.id && Array.isArray(allQuizzes) ? allQuizzes.find((q) => String(q.course_id) === String(courseData.id)) : null);
       setLessonQuiz(matchedQuiz || null);
+
+      const existingBm = (progressData?.bookmarks || []).find((b) => String(b.lesson_id) === String(lessonData.id));
+      if (existingBm) {
+        setIsBookmarked(true);
+        setBookmarkId(existingBm.id);
+      }
+
+      const completed = (progressData?.completed_lessons_count || 0) > 0 &&
+        (progressData?.recommendations || []).every((r) => !String(r.action_route || '').endsWith(`/${lessonData.slug}`));
+      if (completed) setIsCompleted(true);
 
       updateOrientation({
         location: `${lessonData.title} Lesson`,
@@ -87,33 +102,34 @@ export function LessonReaderPage() {
         actions: ['Listen to audio', 'Simplify text', 'Ask AI Tutor', 'Take mastery quiz', 'Save notes']
       });
       announce(`Lesson loaded: ${lessonData.title}. Press Alt+O for full orientation.`, 'polite');
-    }).catch(err => {
-      console.error("Error loading lesson:", err);
+    }).catch((err) => {
+      setError(err?.message || 'Unable to load this lesson right now.');
+      announce('Failed to load lesson.', 'assertive');
     }).finally(() => setLoading(false));
-  }, [lessonSlug, courseSlug]);
+  }, [lessonSlug, courseSlug, updateOrientation, announce]);
 
-  const handleSimplify = async () => {
+  useEffect(() => {
+    loadLesson();
+  }, [loadLesson]);
+
+  const handleSimplify = useCallback(async () => {
     if (viewMode === 'simplified') {
       setViewMode('normal');
-      announce("Switched back to standard lesson text.", "polite");
+      announce('Switched back to standard lesson text.', 'polite');
       return;
     }
     setViewMode('simplified');
-    announce("Lesson adapted to cognitive simplified plain language.", "polite");
+    announce('Lesson adapted to cognitive simplified plain language.', 'polite');
     if (!simplifiedContent && lesson) {
-      setAiLoading(true);
       try {
         const res = await api.aiSimplify(lesson.content_raw);
         setSimplifiedContent(res.content);
-      } catch (e) {
+      } catch {
         setSimplifiedContent(lesson.content_simplified || lesson.content_raw);
-      } finally {
-        setAiLoading(false);
       }
     }
-  };
+  }, [viewMode, simplifiedContent, lesson, announce]);
 
-  // Keyboard shortcut event listeners for Alt+S and Alt+A
   useEffect(() => {
     const onToggleSimplify = () => {
       handleSimplify();
@@ -122,7 +138,7 @@ export function LessonReaderPage() {
       const el = document.getElementById('lesson-ai-input');
       if (el) {
         el.focus();
-        announce("AI Tutor input focused. Type your question.", "polite");
+        announce('AI Tutor input focused. Type your question.', 'polite');
       }
     };
 
@@ -132,25 +148,22 @@ export function LessonReaderPage() {
       window.removeEventListener('accessed:toggle-simplify', onToggleSimplify);
       window.removeEventListener('accessed:focus-ai', onFocusAI);
     };
-  }, [viewMode, simplifiedContent, lesson]);
+  }, [handleSimplify, announce]);
 
   const handleSummarize = async () => {
     if (viewMode === 'summary') {
       setViewMode('normal');
-      announce("Switched back to standard lesson text.", "polite");
+      announce('Switched back to standard lesson text.', 'polite');
       return;
     }
     setViewMode('summary');
-    announce("Lesson condensed to key takeaways.", "polite");
+    announce('Lesson condensed to key takeaways.', 'polite');
     if (!summaryContent && lesson) {
-      setAiLoading(true);
       try {
         const res = await api.aiSummarize(lesson.content_raw);
         setSummaryContent(res.content);
-      } catch (e) {
-        setSummaryContent(lesson.summary || "Summary generation complete.");
-      } finally {
-        setAiLoading(false);
+      } catch {
+        setSummaryContent(lesson.summary || 'Summary generation complete.');
       }
     }
   };
@@ -161,9 +174,9 @@ export function LessonReaderPage() {
 
     const query = aiQuery;
     setAiQuery('');
-    setAiResponses(prev => [...prev, { role: 'user', content: query }]);
+    setAiResponses((prev) => [...prev, { role: 'user', content: query }]);
     setAiWaiting(true);
-    announce("AI Tutor thinking...", "polite");
+    announce('AI Tutor thinking...', 'polite');
 
     try {
       const res = await api.aiChat({
@@ -172,25 +185,70 @@ export function LessonReaderPage() {
           course_title: course?.title,
           lesson_title: lesson?.title,
           lesson_content: lesson?.content_raw?.slice(0, 1000),
-          accessibility_mode: viewMode
+          accessibility_mode: viewMode,
+          selected_language: preferences.selected_language || 'en'
         }
       });
-      setAiResponses(prev => [...prev, {
+      setAiResponses((prev) => [...prev, {
         role: 'assistant',
         content: res.content,
         provider: res.provider_used
       }]);
-      // Speak actual response via Microsoft Edge Neural TTS
-      announce(cleanSpokenText(res.content, 900), "polite", true);
-    } catch (err) {
-      setAiResponses(prev => [...prev, {
+      announce(cleanSpokenText(res.content, 900), 'polite', Boolean(preferences.read_ai_responses_aloud));
+    } catch {
+      setAiResponses((prev) => [...prev, {
         role: 'assistant',
-        content: "AI Tutor is temporarily offline. Please consult the lesson notes or retry shortly.",
-        provider: "Local System"
+        content: 'AI Tutor is temporarily offline. Please consult the lesson notes or retry shortly.',
+        provider: 'Local System'
       }]);
-      announce("AI Tutor is temporarily offline.", "assertive");
+      announce('AI Tutor is temporarily offline.', 'assertive');
     } finally {
       setAiWaiting(false);
+    }
+  };
+
+  const handleToggleBookmark = async () => {
+    if (!lesson) return;
+    try {
+      if (isBookmarked) {
+        await api.deleteBookmark(bookmarkId || lesson.id);
+        setIsBookmarked(false);
+        setBookmarkId(null);
+        toast.info('Bookmark removed.');
+        announce('Bookmark removed.', 'polite');
+      } else {
+        const saved = await api.createBookmark({
+          lesson_id: lesson.id,
+          lesson_title: lesson.title,
+          section: course?.title || 'Lesson'
+        });
+        setIsBookmarked(true);
+        setBookmarkId(saved?.id || lesson.id);
+        toast.success('Lesson bookmarked.');
+        announce('Lesson bookmarked successfully.', 'polite');
+      }
+    } catch (err) {
+      toast.error(err?.message || 'Unable to update bookmark.');
+    }
+  };
+
+  const handleSaveNote = async () => {
+    if (!lesson || !notes.trim()) return;
+    setSavingNote(true);
+    try {
+      await api.createNote({
+        lesson_id: lesson.id,
+        lesson_title: lesson.title,
+        content: notes.trim()
+      });
+      setNoteSaved(true);
+      toast.success('Learning note saved.');
+      announce('Learning note saved.', 'polite');
+      setTimeout(() => setNoteSaved(false), 2000);
+    } catch (err) {
+      toast.error(err?.message || 'Unable to save note.');
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -198,14 +256,28 @@ export function LessonReaderPage() {
     if (!lesson) return;
     await api.markLessonComplete(lesson.id);
     setIsCompleted(true);
-    announce("Lesson marked as complete. Mastery progress recorded.", "polite");
+    toast.success('Lesson marked completed!');
+    announce('Lesson marked as complete. Mastery progress recorded.', 'polite');
   };
 
-  if (loading || !lesson) {
+  if (loading) {
     return (
       <div className="max-w-7xl mx-auto py-12 animate-pulse space-y-6">
         <div className="h-8 w-64 bg-slate-800 rounded-lg" />
         <div className="h-96 bg-slate-900 rounded-2xl border border-slate-800" />
+      </div>
+    );
+  }
+
+  if (error || !lesson) {
+    return (
+      <div className="max-w-xl mx-auto py-16 text-center space-y-4">
+        <AlertTriangle className="w-10 h-10 text-amber-400 mx-auto" />
+        <h2 className="text-lg font-bold text-white">Lesson Unavailable</h2>
+        <p className="text-xs text-slate-400">{error || 'Requested lesson could not be found.'}</p>
+        <Button variant="primary" size="sm" icon={RotateCcw} onClick={loadLesson}>
+          Retry Loading Lesson
+        </Button>
       </div>
     );
   }
@@ -282,8 +354,8 @@ export function LessonReaderPage() {
           </Button>
 
           {/* Quiz Button if quiz attached */}
-          {lesson.quiz && (
-            <Link to={`/quizzes/${lesson.quiz.id}`}>
+          {(lessonQuiz || lesson.quiz) && (
+            <Link to={`/quizzes/${lessonQuiz?.id || lesson.quiz?.id}`}>
               <Button size="sm" variant="accent" icon={HelpCircle}>
                 Mastery Quiz
               </Button>
@@ -294,10 +366,7 @@ export function LessonReaderPage() {
             icon={Bookmark}
             label={isBookmarked ? "Remove bookmark" : "Bookmark this section"}
             active={isBookmarked}
-            onClick={() => {
-              setIsBookmarked(!isBookmarked);
-              announce(isBookmarked ? "Bookmark removed." : "Lesson bookmarked successfully.", "polite");
-            }}
+            onClick={handleToggleBookmark}
             size="sm"
           />
         </div>
@@ -369,6 +438,7 @@ export function LessonReaderPage() {
             <AudioPlayer
               title={`${lesson.title} (Audio Mode)`}
               voiceName="Neural Speech / Human Narration"
+              language={preferences.selected_language || 'en'}
               transcript={lesson.audio_transcript || lesson.content_raw}
             />
           </div>
@@ -493,11 +563,9 @@ export function LessonReaderPage() {
               variant="outline"
               size="sm"
               className="w-full text-xs"
-              onClick={() => {
-                setNoteSaved(true);
-                announce("Learning note saved.", "polite");
-                setTimeout(() => setNoteSaved(false), 2000);
-              }}
+              loading={savingNote}
+              disabled={!notes.trim()}
+              onClick={handleSaveNote}
             >
               {noteSaved ? "Saved" : "Save Note"}
             </Button>

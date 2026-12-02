@@ -16,7 +16,7 @@ export function Badge({ children, variant = 'neutral', size = 'sm', className = 
   };
 
   return (
-    <span className={`inline-flex items-center gap-1.5 ${variantStyles[variant]} ${sizeStyles[size]} ${className}`}>
+    <span className={`inline-flex items-center gap-1.5 ${variantStyles[variant] || variantStyles.neutral} ${sizeStyles[size] || sizeStyles.sm} ${className}`}>
       {children}
     </span>
   );

@@ -1,5 +1,14 @@
 @import "tailwindcss";
 
+@theme {
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-3xs: 0.625rem;
+  --text-3xs--line-height: 0.875rem;
+  --color-slate-925: #0b1120;
+  --color-slate-850: #172033;
+}
+
 @layer base {
   :root {
     --bg-base: #090d16;
@@ -409,15 +418,29 @@ body.theme-light button.bg-emerald-600 *,
 body.theme-light .btn-solid-white,
 body.theme-light .btn-solid-white *,
 body.theme-light .bg-indigo-600,
-body.theme-light .bg-indigo-600 > *,
-body.theme-light .bg-indigo-600 .text-white,
+body.theme-light .bg-indigo-600 > span,
 body.theme-light .bg-rose-600,
-body.theme-light .bg-rose-600 > *,
-body.theme-light .bg-rose-600 .text-white,
+body.theme-light .bg-rose-600 > span,
 body.theme-light .bg-emerald-600,
-body.theme-light .bg-emerald-600 > *,
-body.theme-light .bg-emerald-600 .text-white {
+body.theme-light .bg-emerald-600 > span {
   color: #ffffff !important;
+}
+
+/* Light-mode readable toast text & role badges */
+body.theme-light .text-emerald-100 {
+  color: #065f46 !important;
+}
+body.theme-light .text-rose-100 {
+  color: #9f1239 !important;
+}
+body.theme-light .text-amber-100 {
+  color: #78350f !important;
+}
+body.theme-light .bg-amber-900\/80 {
+  background-color: #fef3c7 !important;
+}
+body.theme-light .bg-indigo-900\/80 {
+  background-color: #e0e7ff !important;
 }
 
 /* Explicit dark preview containers (High Contrast preview) */
@@ -611,17 +634,44 @@ body.theme-high-contrast #root {
 }
 
 body.theme-high-contrast .bg-slate-950,
+body.theme-high-contrast [class*="bg-slate-950/"],
+body.theme-high-contrast .bg-slate-925,
 body.theme-high-contrast .bg-slate-900,
+body.theme-high-contrast [class*="bg-slate-900/"],
 body.theme-high-contrast .bg-slate-850,
 body.theme-high-contrast .bg-slate-800,
+body.theme-high-contrast [class*="bg-slate-800/"],
 body.theme-high-contrast .bg-indigo-950,
+body.theme-high-contrast [class*="bg-indigo-950/"],
 body.theme-high-contrast .bg-amber-950,
+body.theme-high-contrast [class*="bg-amber-950/"],
 body.theme-high-contrast .bg-emerald-950,
+body.theme-high-contrast [class*="bg-emerald-950/"],
 body.theme-high-contrast .bg-rose-950,
+body.theme-high-contrast [class*="bg-rose-950/"],
 body.theme-high-contrast .bg-sky-950,
+body.theme-high-contrast [class*="bg-sky-950/"],
 body.theme-high-contrast .hero-focus-card {
   background-image: none !important;
   background-color: #000000 !important;
+  border-color: #ffff00 !important;
+}
+
+body.theme-high-contrast button.bg-indigo-600,
+body.theme-high-contrast .bg-indigo-600 {
+  background-color: #ffff00 !important;
+  color: #000000 !important;
+  border-color: #ffffff !important;
+}
+body.theme-high-contrast button.bg-indigo-600 * {
+  color: #000000 !important;
+}
+
+body.theme-high-contrast input,
+body.theme-high-contrast textarea,
+body.theme-high-contrast select {
+  background-color: #000000 !important;
+  color: #ffffff !important;
   border-color: #ffff00 !important;
 }
 
@@ -636,38 +686,66 @@ body.theme-high-contrast .text-slate-400 {
   color: #ffff00 !important;
 }
 
-body.theme-high-contrast .border-slate-800,
-body.theme-high-contrast .border-slate-700,
-body.theme-high-contrast .border-indigo-700,
-body.theme-high-contrast .border-indigo-800 {
+body.theme-high-contrast .bg-yellow-400,
+body.theme-high-contrast .bg-yellow-400 * {
+  background-color: #ffff00 !important;
+  color: #000000 !important;
+}
+
+body.theme-high-contrast [class*="border-slate-"],
+body.theme-high-contrast [class*="border-indigo-"] {
   border-color: #ffffff !important;
+}
+
+#accessed-print-root {
+  display: none;
 }
 
 /* --- Document Print / Save as PDF Styles --- */
 @media print {
-  /* Hide overall UI during Print / Save as PDF */
-  body * {
-    visibility: hidden !important;
+  /* Gate UI hiding to explicit document print sessions so normal pages still print via browser Ctrl+P */
+  body.print-document-active > *:not(#accessed-print-root) {
+    display: none !important;
   }
-  .print-document-target,
-  .print-document-target * {
-    visibility: visible !important;
-  }
-  .print-document-target {
-    position: absolute !important;
-    left: 0 !important;
-    top: 0 !important;
+
+  #accessed-print-root {
+    display: block !important;
+    position: static !important;
     width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
     background: #ffffff !important;
     color: #0f172a !important;
-    padding: 2rem !important;
-    font-family: serif, 'Times New Roman', Georgia, serif !important;
+    padding: 1.5rem !important;
+    font-family: Georgia, 'Times New Roman', serif !important;
+    font-size: 11pt !important;
+    line-height: 1.6 !important;
+  }
+
+  .print-document-target {
+    position: static !important;
+    width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    padding: 1.5rem !important;
+    font-family: Georgia, 'Times New Roman', serif !important;
     font-size: 11pt !important;
     line-height: 1.6 !important;
     border: none !important;
     box-shadow: none !important;
-    z-index: 999999 !important;
   }
+
+  .print-document-target *,
+  #accessed-print-root * {
+    color: #0f172a !important;
+    background: transparent !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
   .no-print {
     display: none !important;
   }

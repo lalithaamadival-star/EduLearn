@@ -255,24 +255,24 @@ export const SEED_QUIZZES = [
         id: 'udl-q1',
         question_text: 'What does Principle 1 of Universal Design for Learning (UDL) emphasize?',
         options: [
-          'Multiple Means of Representation',
-          'Multiple Means of Action & Expression',
-          'Multiple Means of Grading',
-          'Strict Exam Constraints'
+          { id: 'opt-1', text: 'Multiple Means of Representation' },
+          { id: 'opt-2', text: 'Multiple Means of Action & Expression' },
+          { id: 'opt-3', text: 'Multiple Means of Grading' },
+          { id: 'opt-4', text: 'Strict Exam Constraints' }
         ],
-        correct_answer: ['Multiple Means of Representation'],
+        correct_answer: ['opt-1'],
         explanation: 'Principle 1 addresses providing multiple ways to perceive and comprehend information.'
       },
       {
         id: 'udl-q2',
         question_text: 'According to Dual-Coding Theory, what are the two separate cognitive channels in working memory?',
         options: [
-          'Verbal channel and Visual/Spatial channel',
-          'Short-term channel and Long-term channel',
-          'Left hemisphere and Right hemisphere',
-          'Text only and Audio only'
+          { id: 'opt-1', text: 'Verbal channel and Visual/Spatial channel' },
+          { id: 'opt-2', text: 'Short-term channel and Long-term channel' },
+          { id: 'opt-3', text: 'Left hemisphere and Right hemisphere' },
+          { id: 'opt-4', text: 'Text only and Audio only' }
         ],
-        correct_answer: ['Verbal channel and Visual/Spatial channel'],
+        correct_answer: ['opt-1'],
         explanation: 'Paivio dual-coding establishes distinct verbal and visual processing pathways.'
       }
     ]
@@ -290,25 +290,60 @@ export const SEED_QUIZZES = [
         id: 'q1',
         question_text: "What is the primary difference between the '==' operator and the 'is' operator in Python?",
         options: [
-          "'==' checks value equality, whereas 'is' checks memory identity (address)",
-          "'is' checks value equality, whereas '==' checks memory identity",
-          'Both operators perform bitwise memory comparison',
-          "'==' is only for strings and 'is' is only for numbers"
+          { id: 'opt-1', text: "'==' checks value equality, whereas 'is' checks memory identity (address)" },
+          { id: 'opt-2', text: "'is' checks value equality, whereas '==' checks memory identity" },
+          { id: 'opt-3', text: 'Both operators perform bitwise memory comparison' },
+          { id: 'opt-4', text: "'==' is only for strings and 'is' is only for numbers" }
         ],
-        correct_answer: ["'==' checks value equality, whereas 'is' checks memory identity (address)"],
+        correct_answer: ['opt-1'],
         explanation: "'==' invokes __eq__() to check content equality, whereas 'is' verifies whether id(a) == id(b)."
       },
       {
         id: 'q2',
         question_text: "Why do variables assigned to integer 100 evaluate to 'True' with 'is' in CPython?",
         options: [
-          'CPython pre-caches small integers from -5 to 256 as singleton heap objects',
-          'Python compiler converts all numbers into strings',
-          'Integers are stored directly in CPU registers',
-          'Numbers in Python do not have memory addresses'
+          { id: 'opt-1', text: 'CPython pre-caches small integers from -5 to 256 as singleton heap objects' },
+          { id: 'opt-2', text: 'Python compiler converts all numbers into strings' },
+          { id: 'opt-3', text: 'Integers are stored directly in CPU registers' },
+          { id: 'opt-4', text: 'Numbers in Python do not have memory addresses' }
         ],
-        correct_answer: ['CPython pre-caches small integers from -5 to 256 as singleton heap objects'],
+        correct_answer: ['opt-1'],
         explanation: 'CPython pre-allocates an array of integer objects for values between -5 and 256 for performance.'
+      }
+    ]
+  },
+  {
+    id: 'f0000000-0000-0000-0000-000000000001',
+    course_id: 'c0000000-0000-0000-0000-000000000001',
+    lesson_id: 'e0000000-0000-0000-0000-000000000001',
+    title: 'Mastery Check: Python Memory & Mutability',
+    description: 'Test your conceptual understanding of references, aliasing, and immutable types.',
+    passing_score: 70,
+    total_questions: 2,
+    questions: [
+      {
+        id: '10000000-0000-0000-0000-000000000001',
+        question_text: 'If `a = [10, 20]` and `b = a`, what occurs in memory when you execute `b.append(30)`?',
+        options: [
+          { id: 'a', text: 'A new list is copied to b, leaving a unchanged.' },
+          { id: 'b', text: 'Both a and b reference the same list object, which now has 3 elements.' },
+          { id: 'c', text: 'An error is raised because lists are immutable in Python.' },
+          { id: 'd', text: 'a is deleted to free memory for b.' }
+        ],
+        correct_answer: ['b'],
+        explanation: 'Lists are mutable objects in Python. Calling append modifies the underlying list in-place.'
+      },
+      {
+        id: '10000000-0000-0000-0000-000000000002',
+        question_text: 'Which of the following built-in Python types is IMMUTABLE?',
+        options: [
+          { id: 'a', text: 'List' },
+          { id: 'b', text: 'Dictionary' },
+          { id: 'c', text: 'Tuple' },
+          { id: 'd', text: 'Set' }
+        ],
+        correct_answer: ['c'],
+        explanation: 'Tuples are immutable sequences; Lists, Dictionaries, and Sets are mutable.'
       }
     ]
   }
@@ -332,7 +367,7 @@ export const SEED_ASSIGNMENTS = [
     max_score: 100,
     due_date: '2026-11-25T18:30:00.000Z',
     status: 'ASSIGNED',
-    submission: null,
+    submission_content: null,
     score: null,
     feedback: null
   },
@@ -348,7 +383,7 @@ export const SEED_ASSIGNMENTS = [
     max_score: 50,
     due_date: '2026-11-28T18:30:00.000Z',
     status: 'ASSIGNED',
-    submission: null,
+    submission_content: null,
     score: null,
     feedback: null
   }

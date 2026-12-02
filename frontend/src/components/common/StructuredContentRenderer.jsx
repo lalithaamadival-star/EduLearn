@@ -2,8 +2,6 @@ import React, { useState } from 'react';
 import {
   Copy,
   Check,
-  CheckCircle2,
-  Info,
   AlertTriangle,
   Lightbulb,
   Sparkles,
@@ -13,46 +11,35 @@ import {
 
 /**
  * Sanitizes markdown / code text into clear, fluent spoken text for Edge Neural TTS.
- * Strips code syntax, markdown hashes, asterisks, brackets, and caps at sentence boundaries.
+ * Preserves snake_case identifiers while stripping markdown decoration.
  */
 export function cleanSpokenText(text, maxChars = 800) {
   if (!text) return '';
 
   let cleaned = String(text)
-    // Replace literal escaped newlines
+    .replace(/\r\n/g, '\n')
     .replace(/\\r\\n/g, '\n')
     .replace(/\\n/g, '\n')
-    // Summarize code blocks into conversational phrase
-    .replace(/```[a-zA-Z]*\n[\s\S]*?```/g, ' A practical code example is shown here. ')
+    .replace(/```[^\n]*\n[\s\S]*?```/g, ' A practical code example is shown here. ')
     .replace(/```[\s\S]*?```/g, ' A code example is shown here. ')
-    // Remove markdown table lines
     .replace(/\|[^\n]+\|/g, ' ')
     .replace(/[-:]{3,}/g, ' ')
-    // Replace inline code backticks with just the content
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
-    // Remove markdown headers
-    .replace(/#{1,6}\s+/g, '')
-    // Remove bold and italic markers
+    .replace(/^(\s*)#{1,6}\s+/gm, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/(^|\s)\*([^*\n]+)\*(?=\s|$|[.,!?;:])/g, '$1$2')
     .replace(/__([^_]+)__/g, '$1')
-    .replace(/_([^_]+)_/g, '$1')
-    // Convert numbered lists into natural spoken points
+    .replace(/(^|\s)_([^_\n]+)_(?=\s|$|[.,!?;:])/g, '$1$2')
     .replace(/^\s*(\d+)\.\s+/gm, 'Step $1: ')
-    // Convert bullet lists into smooth sentences
     .replace(/^\s*[-*+]\s+/gm, '')
-    // Remove blockquote markers
     .replace(/^\s*>\s*(\[!NOTE\]|\[!TIP\]|\[!WARNING\])?\s*/gim, '')
-    // Strip common emoji markers that TTS can stumble over
-    .replace(/[💡⚠️🎯🚀🔍📌]/g, '')
-    // Normalize newlines to conversational pauses
+    .replace(/(?:💡|⚠️|🎯|🚀|🔍|📌)/gu, '')
     .replace(/\s*\n+\s*/g, '. ')
-    // Collapse duplicate periods and spaces
     .replace(/\.{2,}/g, '.')
     .replace(/\s{2,}/g, ' ')
     .trim();
 
-  // If text exceeds maximum desired speech length, trim neatly at a sentence end
   if (maxChars && cleaned.length > maxChars) {
     const slice = cleaned.slice(0, maxChars);
     const lastPunctuation = Math.max(
@@ -70,9 +57,6 @@ export function cleanSpokenText(text, maxChars = 800) {
   return cleaned;
 }
 
-/**
- * High-contrast, accessible Code Block with language tag and clipboard copy.
- */
 export function CodeBlock({ code, language = 'python', isCompact = false }) {
   const [copied, setCopied] = useState(false);
 
@@ -126,98 +110,113 @@ export function CodeBlock({ code, language = 'python', isCompact = false }) {
 }
 
 /**
- * Inlines bold, italics, inline-code, and links cleanly.
+ * Parses inline markdown code, links, bold, and italics cleanly.
  */
 function renderInlineFormatting(text) {
   if (!text) return null;
 
-  // Split by inline code: `code`
   const codeParts = text.split(/(`[^`]+`)/g);
   return codeParts.map((part, cIdx) => {
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      const codeText = part.slice(1, -1);
       return (
         <code
           key={cIdx}
           className="px-1.5 py-0.5 mx-0.5 rounded bg-slate-800 text-indigo-300 font-mono text-xs border border-slate-700/60 font-semibold inline-block"
         >
-          {codeText}
+          {part.slice(1, -1)}
         </code>
       );
     }
 
-    // Split by bold: **bold**
-    const boldParts = part.split(/(\*\*[^*]+\*\*)/g);
-    return boldParts.map((bPart, bIdx) => {
-      if (bPart.startsWith('**') && bPart.endsWith('**') && bPart.length > 4) {
+    const linkParts = part.split(/(\[[^\]]+\]\(https?:\/\/[^)]+\))/g);
+    return linkParts.map((lPart, lIdx) => {
+      const linkMatch = lPart.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/);
+      if (linkMatch) {
         return (
-          <strong key={`${cIdx}-${bIdx}`} className="font-bold text-white">
-            {bPart.slice(2, -2)}
-          </strong>
+          <a
+            key={`${cIdx}-${lIdx}`}
+            href={linkMatch[2]}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-indigo-400 hover:text-indigo-300 underline underline-offset-2"
+          >
+            {linkMatch[1]}
+          </a>
         );
       }
 
-      // Split by italic: *italic*
-      const italicParts = bPart.split(/(\*[^*]+\*)/g);
-      return italicParts.map((iPart, iIdx) => {
-        if (iPart.startsWith('*') && iPart.endsWith('*') && iPart.length > 2) {
+      const boldParts = lPart.split(/(\*\*[^*]+\*\*)/g);
+      return boldParts.map((bPart, bIdx) => {
+        if (bPart.startsWith('**') && bPart.endsWith('**') && bPart.length > 4) {
           return (
-            <em key={`${cIdx}-${bIdx}-${iIdx}`} className="italic text-slate-300">
-              {iPart.slice(1, -1)}
-            </em>
+            <strong key={`${cIdx}-${lIdx}-${bIdx}`} className="font-bold text-white">
+              {bPart.slice(2, -2)}
+            </strong>
           );
         }
-        return iPart;
+
+        const italicParts = bPart.split(/(?<!\S)(\*[^*\n]+\*)(?!\S)/g);
+        return italicParts.map((iPart, iIdx) => {
+          if (iPart && iPart.startsWith('*') && iPart.endsWith('*') && iPart.length > 2) {
+            return (
+              <em key={`${cIdx}-${lIdx}-${bIdx}-${iIdx}`} className="italic text-slate-300">
+                {iPart.slice(1, -1)}
+              </em>
+            );
+          }
+          return iPart;
+        });
       });
     });
   });
 }
 
 /**
- * Strips all raw markdown heading hashes (#, ##, ###) and trailing hashes from text.
- * Ensures cards, previews, and reader views never show raw '#' symbols.
+ * Strips line-start markdown heading hashes outside code blocks while preserving `#` in code and hex colors.
  */
 export function stripMarkdownHashes(text) {
   if (!text) return '';
-  return String(text)
-    // Remove leading heading hashes
-    .replace(/^(\s*)#{1,6}\s+/gm, '$1')
-    // Remove trailing heading hashes
-    .replace(/\s+#{1,6}\s*$/gm, '')
-    // Remove standalone hash lines
-    .replace(/^\s*#{1,6}\s*$/gm, '')
-    // Remove any lingering multiple hashes
-    .replace(/#{1,6}/g, '')
+  const codeBlockRe = /```[^\n]*\r?\n[\s\S]*?```/g;
+  const segments = [];
+  let lastIndex = 0;
+  let match;
+  const normalized = String(text).replace(/\r\n/g, '\n');
+
+  while ((match = codeBlockRe.exec(normalized)) !== null) {
+    segments.push({ isCode: false, text: normalized.slice(lastIndex, match.index) });
+    segments.push({ isCode: true, text: match[0] });
+    lastIndex = match.index + match[0].length;
+  }
+  segments.push({ isCode: false, text: normalized.slice(lastIndex) });
+
+  return segments
+    .map((seg) => {
+      if (seg.isCode) return seg.text;
+      return seg.text
+        .replace(/^(\s*)#{1,6}\s+/gm, '$1')
+        .replace(/\s+#{1,6}\s*$/gm, '')
+        .replace(/^\s*#{1,6}\s*$/gm, '');
+    })
+    .join('')
     .trim();
 }
 
 function cleanHeadingLine(line) {
   if (!line) return '';
-  return line.replace(/^#{1,6}\s*/, '').replace(/\s*#{1,6}$/, '').trim();
+  return line.replace(/^#{1,6}\s*/, '').replace(/\s+#{1,6}$/, '').trim();
 }
 
-/**
- * Renders an AI or lesson text in a beautifully structured, readable, accessible format.
- * Automatically parses:
- * - Code blocks (```lang ... ```)
- * - Headers (#, ##, ###, ####) without showing raw '#'
- * - Key Takeaway / Callout boxes (> Note:, 💡 Key Takeaway:, ⚠️ Alert:)
- * - Numbered steps with badges (1. 2. 3.)
- * - Bullet lists (- item)
- * - Bold key-value pairs (- **Key:** Value)
- */
 export function StructuredContentRenderer({ rawContent, className = '', isCompact = false }) {
   if (!rawContent) return null;
 
-  // 1. Normalize literal escaped newlines
   const text = String(rawContent)
+    .replace(/\r\n/g, '\n')
     .replace(/\\r\\n/g, '\n')
     .replace(/\\n/g, '\n')
     .trim();
 
-  // 2. Separate code blocks from regular text blocks
   const blocks = [];
-  const codeBlockRegex = /```([a-zA-Z]*)\n([\s\S]*?)```/g;
+  const codeBlockRegex = /```([^\s\n]*)[ \t]*\n([\s\S]*?)```/g;
   let lastIndex = 0;
   let match;
 
@@ -246,41 +245,37 @@ export function StructuredContentRenderer({ rawContent, className = '', isCompac
           return <CodeBlock key={bIdx} code={block.content} language={block.language} isCompact={isCompact} />;
         }
 
-        // Process lines sequentially to handle headings anywhere in the text
-        const rawLines = block.content.split('\n').map(l => l.trim()).filter(Boolean);
+        const rawLines = block.content.split('\n').map((l) => l.trim()).filter(Boolean);
         if (rawLines.length === 0) return null;
 
         return (
           <div key={bIdx} className="space-y-3">
             {rawLines.map((line, lIdx) => {
-              // 1. H1 Heading: # Title
               if (/^#\s+/.test(line)) {
                 return (
                   <div key={lIdx} className="space-y-2 pb-2 border-b border-slate-800 my-4 pt-2">
-                    <h2 className="text-lg sm:text-2xl font-extrabold text-white tracking-tight flex items-center gap-2">
+                    <h1 className="text-lg sm:text-2xl font-extrabold text-white tracking-tight flex items-center gap-2">
                       <Sparkles className="w-5 h-5 text-indigo-400 shrink-0" />
+                      {renderInlineFormatting(cleanHeadingLine(line))}
+                    </h1>
+                  </div>
+                );
+              }
+
+              if (/^##\s+/.test(line)) {
+                return (
+                  <div key={lIdx} className="space-y-2 my-3 pt-2">
+                    <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-indigo-500 inline-block shrink-0" />
                       {renderInlineFormatting(cleanHeadingLine(line))}
                     </h2>
                   </div>
                 );
               }
 
-              // 2. H2 Heading: ## Section
-              if (/^##\s+/.test(line)) {
-                return (
-                  <div key={lIdx} className="space-y-2 my-3 pt-2">
-                    <h3 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-indigo-500 inline-block shrink-0" />
-                      {renderInlineFormatting(cleanHeadingLine(line))}
-                    </h3>
-                  </div>
-                );
-              }
-
-              // 3. H3 / H4 / H5 / H6 Headings: ### Subsection or #### Point
               if (/^#{3,6}\s+/.test(line)) {
                 const headingText = cleanHeadingLine(line);
-                const isKeyTakeaway = headingText.toLowerCase().includes('takeaway') || headingText.toLowerCase().includes('summary');
+                const isKeyTakeaway = /^(?:💡\s*)?(key takeaway|summary)\b/i.test(headingText);
 
                 if (isKeyTakeaway) {
                   return (
@@ -295,26 +290,27 @@ export function StructuredContentRenderer({ rawContent, className = '', isCompac
 
                 return (
                   <div key={lIdx} className="space-y-1.5 my-2.5 pt-1">
-                    <h4 className="text-sm sm:text-base font-bold text-indigo-300 flex items-center gap-2">
+                    <h3 className="text-sm sm:text-base font-bold text-indigo-300 flex items-center gap-2">
                       <span className="w-1.5 h-1.5 rounded-sm bg-indigo-400 inline-block shrink-0" />
                       {renderInlineFormatting(headingText)}
-                    </h4>
+                    </h3>
                   </div>
                 );
               }
 
-              // 4. Callout / Blockquote or Key Takeaway
+              const lowerLine = line.toLowerCase();
               const isCallout =
                 line.startsWith('> ') ||
-                line.toLowerCase().includes('key takeaway') ||
-                line.toLowerCase().includes('misconception') ||
-                line.toLowerCase().includes('core principle') ||
                 line.startsWith('💡') ||
-                line.startsWith('⚠️');
+                line.startsWith('⚠️') ||
+                /^(key takeaway|misconception|core principle|warning)\s*:/i.test(lowerLine);
 
               if (isCallout) {
-                const isWarning = line.toLowerCase().includes('misconception') || line.startsWith('⚠️') || line.toLowerCase().includes('warning');
-                const calloutText = line.replace(/^>\s*(\[!NOTE\]|\[!TIP\]|\[!WARNING\])?\s*/i, '').replace(/^[💡⚠️🎯\s]+/, '').replace(/^#{1,6}\s*/, '');
+                const isWarning = line.startsWith('⚠️') || /^>?\s*(?:\[!warning\]|misconception:|warning:)/i.test(lowerLine);
+                const calloutText = line
+                  .replace(/^>\s*(\[!NOTE\]|\[!TIP\]|\[!WARNING\])?\s*/i, '')
+                  .replace(/^(?:💡|⚠️|🎯|\s)+/u, '')
+                  .replace(/^#{1,6}\s*/, '');
 
                 return (
                   <div
@@ -338,7 +334,6 @@ export function StructuredContentRenderer({ rawContent, className = '', isCompac
                 );
               }
 
-              // 5. Numbered step: 1. Step
               if (/^\d+\.\s/.test(line)) {
                 const numMatch = line.match(/^(\d+)\.\s*(.*)/);
                 const stepText = numMatch[2].replace(/^#{1,6}\s*/, '');
@@ -354,7 +349,6 @@ export function StructuredContentRenderer({ rawContent, className = '', isCompac
                 );
               }
 
-              // 6. Bullet item: - Item or * Item
               if (line.startsWith('- ') || line.startsWith('* ')) {
                 const bulletText = line.replace(/^[-*]\s+/, '').replace(/^#{1,6}\s*/, '');
                 return (
@@ -367,8 +361,7 @@ export function StructuredContentRenderer({ rawContent, className = '', isCompac
                 );
               }
 
-              // 7. Regular paragraph line - ensure any stray hashes are stripped
-              const cleanText = line.replace(/^#{1,6}\s*/, '').replace(/\s*#{1,6}$/, '');
+              const cleanText = line.replace(/^#{1,6}\s+/, '').replace(/\s+#{1,6}$/, '');
               return (
                 <p key={lIdx} className="text-slate-300 leading-relaxed text-xs sm:text-sm">
                   {renderInlineFormatting(cleanText)}

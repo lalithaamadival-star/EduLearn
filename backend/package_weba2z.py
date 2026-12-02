@@ -1,62 +1,70 @@
 import os
 import zipfile
+from pathlib import Path
 
-dist_dir = r'c:\Users\USER\OneDrive\Desktop\EduLearn\frontend\dist'
-assets_dir = os.path.join(dist_dir, 'assets')
-desktop_prj_zip = r'c:\Users\USER\OneDrive\Desktop\PRJ135.zip'
-project_prj_zip = r'c:\Users\USER\OneDrive\Desktop\EduLearn\PRJ135.zip'
-desktop_edulearn_zip = r'c:\Users\USER\OneDrive\Desktop\EduLearn.zip'
-project_edulearn_zip = r'c:\Users\USER\OneDrive\Desktop\EduLearn\EduLearn.zip'
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DIST_DIR = REPO_ROOT / "frontend" / "dist"
+ASSETS_DIR = DIST_DIR / "assets"
+PACKAGE_PATHS = [
+    REPO_ROOT / "PRJ135.zip",
+]
 
-# Find the CSS and JS files in assets
-css_file = next((f for f in os.listdir(assets_dir) if f.endswith('.css')), None)
-js_file = next((f for f in os.listdir(assets_dir) if f.endswith('.js')), None)
 
-with open(os.path.join(assets_dir, css_file), 'r', encoding='utf-8') as f:
-    css_content = f.read()
+def _escape_inline_script(js_text: str) -> str:
+    """Prevents raw `</script` tokens in bundled JS from closing inline script tags."""
+    return js_text.replace("</script", "<\\/script").replace("</SCRIPT", "<\\/SCRIPT")
 
-with open(os.path.join(assets_dir, js_file), 'r', encoding='utf-8') as f:
-    js_content = f.read()
 
-storage_polyfill = """    <script>
+def build_static_package():
+    if not DIST_DIR.is_dir() or not ASSETS_DIR.is_dir():
+        raise FileNotFoundError(f"Frontend dist/assets not found at {ASSETS_DIR}. Run 'npm run build' in frontend/ first.")
+
+    css_files = sorted(p for p in ASSETS_DIR.iterdir() if p.suffix == ".css")
+    js_files = sorted(p for p in ASSETS_DIR.iterdir() if p.suffix == ".js")
+    if not js_files:
+        raise FileNotFoundError(f"No compiled JS bundles found in {ASSETS_DIR}")
+
+    css_content = "\n".join(p.read_text(encoding="utf-8") for p in css_files)
+    js_content = "\n".join(_escape_inline_script(p.read_text(encoding="utf-8")) for p in js_files)
+
+    # Independent storage polyfills for localStorage and sessionStorage in sandboxed iframes
+    storage_polyfill = """    <script>
     (function() {
-      window.__accessed_mem = window.__accessed_mem || {};
-      function createStore() {
+      function createMemoryStore() {
+        var mem = Object.create(null);
         return {
-          getItem: function(k) { return Object.prototype.hasOwnProperty.call(window.__accessed_mem, k) ? window.__accessed_mem[k] : null; },
-          setItem: function(k, v) { window.__accessed_mem[k] = String(v); },
-          removeItem: function(k) { delete window.__accessed_mem[k]; },
-          clear: function() { window.__accessed_mem = {}; },
-          get length() { return Object.keys(window.__accessed_mem).length; },
-          key: function(i) { return Object.keys(window.__accessed_mem)[i] || null; }
+          getItem: function(k) { return Object.prototype.hasOwnProperty.call(mem, String(k)) ? mem[String(k)] : null; },
+          setItem: function(k, v) { mem[String(k)] = String(v); },
+          removeItem: function(k) { delete mem[String(k)]; },
+          clear: function() { mem = Object.create(null); },
+          get length() { return Object.keys(mem).length; },
+          key: function(i) { var keys = Object.keys(mem); return i >= 0 && i < keys.length ? keys[i] : null; }
         };
       }
-      try {
-        var t = window.localStorage;
-        t.setItem('__t_test', '1');
-        t.removeItem('__t_test');
-      } catch(e) {
+      function ensureStorage(name) {
         try {
-          Object.defineProperty(window, 'localStorage', { value: createStore(), configurable: true, writable: true });
-        } catch(e2) {
-          window.localStorage = createStore();
+          var s = window[name];
+          s.setItem('__t_test', '1');
+          s.removeItem('__t_test');
+        } catch (err) {
+          var fallback = createMemoryStore();
+          try {
+            Object.defineProperty(window, name, { value: fallback, configurable: true, writable: true });
+          } catch (defErr) {
+            try {
+              window[name] = fallback;
+            } catch (assignErr) {
+              console.warn('AccessEd sandbox storage shim note:', name);
+            }
+          }
         }
       }
-      try {
-        var s = window.sessionStorage;
-        s.setItem('__t_test', '1');
-        s.removeItem('__t_test');
-      } catch(e) {
-        try {
-          Object.defineProperty(window, 'sessionStorage', { value: createStore(), configurable: true, writable: true });
-        } catch(e2) {
-          window.sessionStorage = createStore();
-        }
-      }
+      ensureStorage('localStorage');
+      ensureStorage('sessionStorage');
     })();
     </script>"""
 
-html_content = f"""<!doctype html>
+    html_content = f"""<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -77,36 +85,24 @@ html_content = f"""<!doctype html>
   </body>
 </html>"""
 
-# Write self-contained index.html
-with open(os.path.join(dist_dir, 'index.html'), 'w', encoding='utf-8') as f:
-    f.write(html_content)
+    (DIST_DIR / "index.html").write_text(html_content, encoding="utf-8")
+    (DIST_DIR / "index.php").write_text("<?php\nreadfile(__DIR__ . '/index.html');\n", encoding="utf-8")
+    (DIST_DIR / ".htaccess").write_text(
+        "<IfModule mod_mime.c>\n  AddType application/javascript js mjs\n  AddType text/css css\n</IfModule>\n",
+        encoding="utf-8",
+    )
 
-# Write index.php
-with open(os.path.join(dist_dir, 'index.php'), 'w', encoding='utf-8') as f:
-    f.write(html_content)
+    for zp in PACKAGE_PATHS:
+        if zp.exists():
+            zp.unlink()
+        with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as zf:
+            for root, _dirs, files in os.walk(DIST_DIR):
+                for file in files:
+                    full_path = os.path.join(root, file)
+                    rel_path = os.path.relpath(full_path, DIST_DIR)
+                    zf.write(full_path, rel_path)
+        print(f"Created package: {zp} ({zp.stat().st_size / 1024:.1f} KB)")
 
-# Write .htaccess
-with open(os.path.join(dist_dir, '.htaccess'), 'w', encoding='utf-8') as f:
-    f.write("<IfModule mod_mime.c>\n  AddType application/javascript js mjs\n  AddType text/css css\n</IfModule>\n")
 
-# Package into PRJ135.zip and EduLearn.zip
-packages = [
-    desktop_prj_zip,
-    project_prj_zip,
-    desktop_edulearn_zip,
-    project_edulearn_zip
-]
-
-for zp in packages:
-    if os.path.exists(zp):
-        try:
-            os.remove(zp)
-        except Exception:
-            pass
-    with zipfile.ZipFile(zp, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for root, dirs, files in os.walk(dist_dir):
-            for file in files:
-                full_path = os.path.join(root, file)
-                rel_path = os.path.relpath(full_path, dist_dir)
-                zf.write(full_path, rel_path)
-    print(f"Created package: {zp} ({os.path.getsize(zp) / 1024:.1f} KB)")
+if __name__ == "__main__":
+    build_static_package()

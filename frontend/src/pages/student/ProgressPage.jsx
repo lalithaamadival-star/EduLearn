@@ -1,14 +1,28 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { api } from '../../services/api';
 import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOrientationContext';
 import { SymbolIcon } from '../../components/ui/SymbolIcon';
 import { Badge } from '../../components/ui/Badge';
-import { TrendingUp, CheckCircle2, Bookmark, FileText, Award } from 'lucide-react';
+import { Button } from '../../components/ui/Button';
+import { TrendingUp, CheckCircle2, Bookmark, FileText, Award, AlertTriangle, RotateCcw } from 'lucide-react';
 
 export function ProgressPage() {
   const { announce, updateOrientation } = useAuditoryOrientation();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  const loadProgress = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    api.getProgress().then((res) => {
+      setData(res);
+      announce(`Progress page loaded. Overall mastery: ${res.overall_mastery_percentage}%.`, 'polite');
+    }).catch((err) => {
+      setError(err?.message || 'Unable to load mastery metrics.');
+      announce('Failed to load progress overview.', 'assertive');
+    }).finally(() => setLoading(false));
+  }, [announce]);
 
   useEffect(() => {
     updateOrientation({
@@ -16,14 +30,24 @@ export function ProgressPage() {
       section: 'Mastery Overview',
       actions: ['Review completion percentages', 'Inspect quiz attempt records', 'Review learning notes']
     });
-    api.getProgress().then(res => {
-      setData(res);
-      announce(`Progress page loaded. Overall mastery: ${res.overall_mastery_percentage}%.`, 'polite');
-    }).finally(() => setLoading(false));
-  }, []);
+    loadProgress();
+  }, [updateOrientation, loadProgress]);
 
-  if (loading || !data) {
+  if (loading) {
     return <div className="p-12 animate-pulse text-xs text-slate-400">Loading mastery metrics...</div>;
+  }
+
+  if (error || !data) {
+    return (
+      <div className="max-w-xl mx-auto py-16 text-center space-y-4">
+        <AlertTriangle className="w-10 h-10 text-amber-400 mx-auto" />
+        <h2 className="text-lg font-bold text-white">Progress Overview Unavailable</h2>
+        <p className="text-xs text-slate-400">{error || 'Unable to retrieve mastery records.'}</p>
+        <Button variant="primary" size="sm" icon={RotateCcw} onClick={loadProgress}>
+          Retry Loading Progress
+        </Button>
+      </div>
+    );
   }
 
   return (

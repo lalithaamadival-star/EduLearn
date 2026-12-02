@@ -179,10 +179,10 @@ export function AccessibilityCenterPage() {
                     : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
                 }`}
               >
-                <Zap className="w-4 h-4 text-yellow-400 shrink-0" />
+                <Zap className={`w-4 h-4 shrink-0 ${preferences.high_contrast ? 'text-black' : 'text-yellow-400'}`} />
                 <div className="text-left">
                   <div className="font-bold text-xs">AAA Contrast</div>
-                  <div className="text-3xs text-slate-400">7:1 max visibility</div>
+                  <div className={`text-3xs ${preferences.high_contrast ? 'text-black/80 font-semibold' : 'text-slate-400'}`}>7:1 max visibility</div>
                 </div>
               </button>
             </div>

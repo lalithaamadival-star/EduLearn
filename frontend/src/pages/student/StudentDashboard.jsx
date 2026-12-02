@@ -15,7 +15,6 @@ import {
   RotateCcw,
   Clock,
   CheckCircle2,
-  AlertCircle,
   Bookmark,
   FileText,
   GraduationCap,
@@ -25,31 +24,31 @@ import {
   Volume2,
   VolumeX,
   ChevronRight,
-  ExternalLink,
-  Download,
-  FileCode,
   Printer,
   Copy
 } from 'lucide-react';
 import { useToast } from '../../components/common/ToastContext';
 import {
   downloadDocumentFile,
-  copyDocumentText,
-  printOrSaveDocument,
-  cleanDocumentText
+  copyDocumentText
 } from '../../utils/documentUtils';
 
 export function StudentDashboard() {
   const { user, setSelectedTeacher } = useAuth();
   const toast = useToast();
-  const { announce } = useAuditoryOrientation();
+  const { announce, speakDocumentText, stopCurrentAudio } = useAuditoryOrientation();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [switching, setSwitching] = useState(false);
   const [switchModalOpen, setSwitchModalOpen] = useState(false);
   const [readingDoc, setReadingDoc] = useState(null);
-  const [docViewMode, setDocViewMode] = useState('accessible');
   const [isReadingAudio, setIsReadingAudio] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      stopCurrentAudio();
+    };
+  }, [stopCurrentAudio]);
 
   const fetchDashboard = (teacherId = null) => {
     setLoading(true);
@@ -97,29 +96,19 @@ export function StudentDashboard() {
   };
 
   const handleToggleTTS = (text) => {
-    if (!('speechSynthesis' in window)) {
-      announce("Text-to-speech not supported in browser.", "assertive");
-      return;
-    }
     if (isReadingAudio) {
-      window.speechSynthesis.cancel();
+      stopCurrentAudio();
       setIsReadingAudio(false);
-      announce("Audio stopped.", "polite");
+      announce('Audio stopped.', 'polite', false);
     } else {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 0.95;
-      utterance.onend = () => setIsReadingAudio(false);
-      utterance.onerror = () => setIsReadingAudio(false);
-      window.speechSynthesis.speak(utterance);
       setIsReadingAudio(true);
-      announce("Reading study notes aloud.", "polite");
+      speakDocumentText(text, () => setIsReadingAudio(false));
     }
   };
 
   const handleCloseDocModal = () => {
-    if (isReadingAudio && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (isReadingAudio) {
+      stopCurrentAudio();
       setIsReadingAudio(false);
     }
     setReadingDoc(null);
@@ -191,7 +180,7 @@ export function StudentDashboard() {
               <h2 className="text-base font-bold text-white flex items-center gap-2">
                 <span>{assigned_teacher.full_name}</span>
                 <Badge variant="primary">
-                  {typeof courses_count === 'number' && courses_count > 0 ? `${courses_count} Courses` : (assigned_teacher.full_name === 'ABC' ? '2 Courses' : (assigned_teacher.full_name === 'priya' ? '1 Course' : '0 Courses'))}
+                  {typeof courses_count === 'number' ? `${courses_count} ${courses_count === 1 ? 'Course' : 'Courses'}` : '0 Courses'}
                 </Badge>
               </h2>
               <p className="text-2xs text-slate-400 font-mono">{assigned_teacher.email}</p>
@@ -587,8 +576,8 @@ export function StudentDashboard() {
                   </div>
 
                   <div className="flex items-center gap-2 self-end sm:self-center">
-                    <Badge variant="outline">
-                      {typeof teacher.courses_count === 'number' && teacher.courses_count > 0 ? `${teacher.courses_count} Courses` : (teacher.full_name === 'ABC' ? '2 Courses' : (teacher.full_name === 'priya' ? '1 Course' : '0 Courses'))}
+                    <Badge variant="neutral">
+                      {`${teacher.courses_count || 0} ${teacher.courses_count === 1 ? 'Course' : 'Courses'}`}
                     </Badge>
                     {isActive ? (
                       <span className="flex items-center gap-1 text-2xs text-emerald-400 font-semibold px-2 py-1">
@@ -632,7 +621,7 @@ export function StudentDashboard() {
             <div className="p-3 rounded-xl bg-slate-950 border border-slate-850 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 text-slate-300">
                 <GraduationCap className="w-4 h-4 text-indigo-400" />
-                <span>Uploaded by <span className="text-white font-semibold">{assigned_teacher?.full_name || 'Educator'}</span></span>
+                <span>Uploaded by <span className="text-white font-semibold">{readingDoc.teacher_name || assigned_teacher?.full_name || 'Educator'}</span></span>
               </div>
 
               {/* Action Toolbar */}
@@ -706,7 +695,7 @@ export function StudentDashboard() {
             <div
               tabIndex="0"
               aria-label="Document reader viewport"
-              className="p-5 max-h-[50vh] overflow-y-auto rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs sm:text-sm leading-relaxed space-y-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+              className="print-document-target p-5 max-h-[50vh] overflow-y-auto rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs sm:text-sm leading-relaxed space-y-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
             >
               <StructuredContentRenderer
                 rawContent={stripMarkdownHashes(readingDoc.extracted_markdown || readingDoc.markdown_preview || 'No text extracted.')}

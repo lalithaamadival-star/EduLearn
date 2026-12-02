@@ -22,7 +22,19 @@ export class ErrorBoundary extends React.Component {
   };
 
   handleGoHome = () => {
-    window.location.href = '/student';
+    this.setState({ hasError: false, error: null, errorInfo: null });
+    let targetHash = '#/';
+    try {
+      const saved = localStorage.getItem('accessed_auth_user');
+      const user = saved ? JSON.parse(saved) : null;
+      const role = user?.role?.toUpperCase();
+      if (role === 'TEACHER') {
+        targetHash = '#/teacher';
+      } else if (role === 'STUDENT') {
+        targetHash = '#/student';
+      }
+    } catch {}
+    window.location.hash = targetHash;
   };
 
   render() {

@@ -48,13 +48,43 @@ export function AccessibilityStatement() {
                 <td className="p-3 text-slate-400">Global</td>
               </tr>
               <tr>
+                <td className="p-3 font-mono text-indigo-300">Alt + T</td>
+                <td className="p-3">Toggle between Dark Mode and Light Mode</td>
+                <td className="p-3 text-slate-400">Global</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-mono text-indigo-300">Alt + V</td>
+                <td className="p-3">Toggle verbal Auditory Speech Cues On or Off</td>
+                <td className="p-3 text-slate-400">Global</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-mono text-indigo-300">Alt + H or ?</td>
+                <td className="p-3">Open Accessible Keyboard Shortcuts Guide</td>
+                <td className="p-3 text-slate-400">Global</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-mono text-indigo-300">Alt + P</td>
+                <td className="p-3">Play or Pause Neural Audio narration</td>
+                <td className="p-3 text-slate-400">Lesson Reader</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-mono text-indigo-300">Alt + S</td>
+                <td className="p-3">Toggle Cognitive Simplified Lesson view</td>
+                <td className="p-3 text-slate-400">Lesson Reader</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-mono text-indigo-300">Alt + A</td>
+                <td className="p-3">Focus the contextual AI Tutor question input</td>
+                <td className="p-3 text-slate-400">Lesson Reader</td>
+              </tr>
+              <tr>
                 <td className="p-3 font-mono text-indigo-300">Tab / Shift + Tab</td>
                 <td className="p-3">Navigate forward / backward through focusable elements</td>
                 <td className="p-3 text-slate-400">Global</td>
               </tr>
               <tr>
                 <td className="p-3 font-mono text-indigo-300">Escape</td>
-                <td className="p-3">Dismiss modal dialog or close active side panel</td>
+                <td className="p-3">Stop speech, dismiss modal dialog, or close active panel</td>
                 <td className="p-3 text-slate-400">Active Modal / Drawer</td>
               </tr>
               <tr>

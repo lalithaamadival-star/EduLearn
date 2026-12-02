@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import { api } from '../../services/api';
 import { useAuth } from '../../features/auth/AuthContext';
 import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOrientationContext';
-import { SymbolIcon } from '../../components/ui/SymbolIcon';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
 import {
@@ -14,11 +13,7 @@ import {
   BarChart3,
   FileCode,
   CheckCircle2,
-  Clock,
   UploadCloud,
-  Check,
-  HelpCircle,
-  Layers,
   FileText,
   Volume2,
   Copy
@@ -28,7 +23,7 @@ import { useToast } from '../../components/common/ToastContext';
 
 export function TeacherCoursesPage() {
   const { user } = useAuth();
-  const { announce, updateOrientation } = useAuditoryOrientation();
+  const { updateOrientation } = useAuditoryOrientation();
   const [courses, setCourses] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -115,6 +110,7 @@ export function TeacherAIAssistantPage() {
   const [activeTab, setActiveTab] = useState('quiz'); // 'quiz', 'assignment', or 'general'
   const [courses, setCourses] = useState([]);
   const [selectedCourseId, setSelectedCourseId] = useState('');
+  const [selectedCourseDetail, setSelectedCourseDetail] = useState(null);
   const [selectedLessonId, setSelectedLessonId] = useState('');
   
   // General AI assistant state
@@ -124,7 +120,7 @@ export function TeacherAIAssistantPage() {
 
   // Quiz generator state
   const [quizTopic, setQuizTopic] = useState('Python Memory References & Object Mutability');
-  const [quizQuestionCount, setQuizQuestionCount] = useState(3);
+  const [quizQuestionCount] = useState(3);
   const [quizLoading, setQuizLoading] = useState(false);
   const [generatedQuiz, setGeneratedQuiz] = useState(null);
   const [pushingQuiz, setPushingQuiz] = useState(false);
@@ -149,24 +145,41 @@ export function TeacherAIAssistantPage() {
     api.getCourses(user?.id).then(data => {
       const list = data || [];
       setCourses(list);
-      if (list && list.length > 0) {
-        setSelectedCourseId(list[0].id);
-        if (list[0].modules?.[0]?.lessons?.[0]) {
-          setSelectedLessonId(list[0].modules[0].lessons[0].id);
-        }
+      if (list.length > 0) {
+        setSelectedCourseId(String(list[0].id));
       }
     }).catch(() => {});
-  }, [user?.id]);
+  }, [user?.id, updateOrientation]);
+
+  useEffect(() => {
+    if (!selectedCourseId) {
+      setSelectedCourseDetail(null);
+      setSelectedLessonId('');
+      return;
+    }
+
+    let active = true;
+    api.getCourse(selectedCourseId)
+      .then((detail) => {
+        if (!active) return;
+        setSelectedCourseDetail(detail || null);
+        const lessons = (detail?.modules || []).flatMap((m) => m.lessons || []);
+        setSelectedLessonId(lessons[0]?.id ? String(lessons[0].id) : '');
+      })
+      .catch(() => {
+        if (!active) return;
+        setSelectedCourseDetail(null);
+        setSelectedLessonId('');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedCourseId]);
 
   // Update selected lesson when course changes
   const handleCourseChange = (cid) => {
     setSelectedCourseId(cid);
-    const found = courses.find(c => String(c.id) === String(cid));
-    if (found?.modules?.[0]?.lessons?.[0]) {
-      setSelectedLessonId(found.modules[0].lessons[0].id);
-    } else {
-      setSelectedLessonId('');
-    }
   };
 
   const handleGenerateGeneral = async (e) => {
@@ -181,6 +194,7 @@ export function TeacherAIAssistantPage() {
       setGeneralResponse(res.content);
       announce("Curriculum draft generated: " + cleanSpokenText(res.content, 350), "polite", true);
     } catch (err) {
+      toast.error(err?.message || "AI Co-pilot unavailable. Please check connection.");
       announce("AI Co-pilot unavailable. Please check connection.", "assertive");
     } finally {
       setGeneralLoading(false);
@@ -279,9 +293,12 @@ Respond ONLY with a valid JSON object without markdown fences, matching this exa
 
       // Convert options and correct answers to standardized format
       const formattedQuestions = parsed.questions.map((q, idx) => {
-        const optionsList = q.options.map((opt, oIdx) => ({
+        const rawOptions = Array.isArray(q.options) && q.options.length > 0
+          ? q.options
+          : ['Option A', 'Option B', 'Option C', 'Option D'];
+        const optionsList = rawOptions.map((opt, oIdx) => ({
           id: `opt-${oIdx + 1}`,
-          text: opt
+          text: String(opt ?? `Option ${oIdx + 1}`)
         }));
         const correctIndex = typeof q.correct_index === 'number' ? q.correct_index : 0;
         const correctId = optionsList[correctIndex] ? optionsList[correctIndex].id : optionsList[0].id;
@@ -305,6 +322,7 @@ Respond ONLY with a valid JSON object without markdown fences, matching this exa
 
       announce(`Quiz generated with ${formattedQuestions.length} diagnostic questions on ${quizTopic}. Ready for educator review.`, "polite", true);
     } catch (err) {
+      toast.error(err?.message || "Failed to generate quiz. Please check AI service.");
       announce("Failed to generate quiz. Please check AI service.", "assertive");
     } finally {
       setQuizLoading(false);
@@ -519,12 +537,16 @@ Respond ONLY with a valid JSON object without markdown fences, matching this exa
                   onChange={(e) => setSelectedLessonId(e.target.value)}
                   className="w-full px-3 py-2 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                 >
-                  {courses
-                    .find(c => String(c.id) === String(selectedCourseId))
-                    ?.modules?.flatMap(m => m.lessons || [])
-                    .map(l => (
-                      <option key={l.id} value={l.id}>{l.title}</option>
-                    )) || <option value="">General Course Quiz</option>}
+                  {(() => {
+                    const lessons = (selectedCourseDetail?.modules || []).flatMap(m => m.lessons || []);
+                    return lessons.length > 0 ? (
+                      lessons.map(l => (
+                        <option key={l.id} value={l.id}>{l.title}</option>
+                      ))
+                    ) : (
+                      <option value="">General Course Quiz</option>
+                    );
+                  })()}
                 </select>
               </div>
             </div>
@@ -1000,89 +1022,186 @@ Respond ONLY with a valid JSON object without markdown fences, matching this exa
 
 export function TeacherAnalyticsPage() {
   const { updateOrientation } = useAuditoryOrientation();
+  const [dashboard, setDashboard] = useState(null);
+  const [classes, setClasses] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const loadAnalytics = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [dashData, classList] = await Promise.all([
+        api.getTeacherDashboard(),
+        api.getClasses()
+      ]);
+      setDashboard(dashData);
+      setClasses(Array.isArray(classList) ? classList : []);
+    } catch (err) {
+      setError(err?.message || 'Unable to load pedagogical analytics.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     updateOrientation({
       location: 'Pedagogical Analytics',
       section: 'Cohort Telemetry',
-      actions: ['Review modality distribution', 'Analyze question accuracy']
+      actions: ['Review modality distribution', 'Inspect cohort quiz pass rate and pending reviews']
     });
-  }, []);
+    loadAnalytics();
+  }, [updateOrientation]);
+
+  const studentMap = new Map();
+  classes.forEach((cls) => {
+    (cls.enrolled_students || []).forEach((s) => {
+      if (s?.id) studentMap.set(String(s.id), s);
+    });
+  });
+  const enrolledStudents = Array.from(studentMap.values());
+  const totalStudents = dashboard?.analytics_quick_view?.total_students ?? enrolledStudents.length;
+
+  const modeCounts = {};
+  enrolledStudents.forEach((s) => {
+    const mode = s.preferred_mode || 'Standard Multimodal';
+    modeCounts[mode] = (modeCounts[mode] || 0) + 1;
+  });
+
+  const modalityBreakdown = Object.entries(modeCounts)
+    .sort((a, b) => b[1] - a[1])
+    .map(([mode, count]) => ({
+      mode,
+      count,
+      pct: enrolledStudents.length > 0 ? Math.round((count / enrolledStudents.length) * 100) : 0
+    }));
+
+  const barColors = ['bg-indigo-500', 'bg-amber-500', 'bg-emerald-500', 'bg-yellow-400', 'bg-sky-500'];
+  const quickView = dashboard?.analytics_quick_view || {};
+  const recentSubmissions = dashboard?.recent_submissions || [];
+  const alerts = dashboard?.alerts || [];
 
   return (
     <div className="max-w-5xl mx-auto space-y-8 font-sans">
-      <div className="space-y-2 border-b border-slate-800 pb-6">
-        <span className="text-2xs font-mono text-amber-400 font-bold uppercase tracking-wider">
-          Cohort Mastery Telemetry
-        </span>
-        <h1 className="text-3xl font-extrabold text-white">Pedagogical Analytics</h1>
-        <p className="text-xs text-slate-400">
-          Monitor accessibility modality distributions and conceptual friction points.
-        </p>
+      <div className="space-y-2 border-b border-slate-800 pb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <span className="text-2xs font-mono text-amber-400 font-bold uppercase tracking-wider">
+            Cohort Mastery Telemetry
+          </span>
+          <h1 className="text-3xl font-extrabold text-white">Pedagogical Analytics</h1>
+          <p className="text-xs text-slate-400">
+            Live accessibility modality distributions and active cohort mastery telemetry.
+          </p>
+        </div>
+        <Button variant="secondary" size="sm" onClick={loadAnalytics} loading={loading}>
+          Refresh Telemetry
+        </Button>
+      </div>
+
+      {error && (
+        <div role="alert" className="p-4 rounded-xl bg-red-950/30 border border-red-700/60 flex items-center justify-between gap-4 text-xs text-red-200">
+          <span>{error}</span>
+          <Button variant="secondary" size="sm" onClick={loadAnalytics}>
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {/* Live Quick Telemetry Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
+          <div className="text-2xs font-mono text-slate-400 uppercase">Enrolled Students</div>
+          <div className="text-2xl font-extrabold text-white">{loading ? '...' : totalStudents}</div>
+        </div>
+        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
+          <div className="text-2xs font-mono text-slate-400 uppercase">Published Lessons</div>
+          <div className="text-2xl font-extrabold text-emerald-400">{loading ? '...' : (quickView.lessons_published ?? 0)}</div>
+        </div>
+        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
+          <div className="text-2xs font-mono text-slate-400 uppercase">Quiz Pass Rate</div>
+          <div className="text-2xl font-extrabold text-amber-400">{loading ? '...' : `${quickView.quiz_pass_rate ?? 0}%`}</div>
+        </div>
+        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
+          <div className="text-2xs font-mono text-slate-400 uppercase">Active Cohorts</div>
+          <div className="text-2xl font-extrabold text-sky-400">{loading ? '...' : classes.length}</div>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
         <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
-          <h2 className="text-sm font-bold text-white uppercase tracking-wider font-mono">
+          <h2 className="text-sm font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
+            <BarChart3 className="w-4 h-4 text-amber-400" />
             Active Modality Usage Distribution
           </h2>
-          <div className="space-y-3 text-xs">
-            <div>
-              <div className="flex justify-between text-slate-300 mb-1">
-                <span>Standard Semantic Text</span>
-                <span className="font-mono text-slate-400">42%</span>
-              </div>
-              <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-                <div className="bg-indigo-500 h-full rounded-full" style={{ width: '42%' }} />
-              </div>
+          {loading ? (
+            <div className="space-y-3">
+              {[1, 2, 3].map(i => <div key={i} className="h-8 bg-slate-800/70 rounded animate-pulse" />)}
             </div>
-
-            <div>
-              <div className="flex justify-between text-slate-300 mb-1">
-                <span>Cognitive Simplified Mode</span>
-                <span className="font-mono text-slate-400">26%</span>
-              </div>
-              <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-                <div className="bg-amber-500 h-full rounded-full" style={{ width: '26%' }} />
-              </div>
+          ) : modalityBreakdown.length === 0 ? (
+            <p className="text-xs text-slate-400">
+              No students have selected this educator cohort yet. Modality metrics appear automatically as learners enroll.
+            </p>
+          ) : (
+            <div className="space-y-3 text-xs">
+              {modalityBreakdown.map((item, idx) => (
+                <div key={item.mode}>
+                  <div className="flex justify-between text-slate-300 mb-1">
+                    <span>{item.mode}</span>
+                    <span className="font-mono text-slate-400">{item.pct}% ({item.count})</span>
+                  </div>
+                  <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+                    <div
+                      className={`${barColors[idx % barColors.length]} h-full rounded-full`}
+                      style={{ width: `${item.pct}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
             </div>
-
-            <div>
-              <div className="flex justify-between text-slate-300 mb-1">
-                <span>Screen-Reader & Auditory Orientation</span>
-                <span className="font-mono text-slate-400">18%</span>
-              </div>
-              <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-                <div className="bg-emerald-500 h-full rounded-full" style={{ width: '18%' }} />
-              </div>
-            </div>
-
-            <div>
-              <div className="flex justify-between text-slate-300 mb-1">
-                <span>High Contrast WCAG AAA</span>
-                <span className="font-mono text-slate-400">14%</span>
-              </div>
-              <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-                <div className="bg-yellow-400 h-full rounded-full" style={{ width: '14%' }} />
-              </div>
-            </div>
-          </div>
+          )}
         </div>
 
         <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
           <h2 className="text-sm font-bold text-white uppercase tracking-wider font-mono">
-            Conceptual Friction Points (Frequent Quiz Retakes)
+            Pending Reviews & Cohort Activity
           </h2>
-          <div className="space-y-3 text-xs">
-            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1">
-              <div className="font-bold text-slate-200">Mutable Pointer Aliasing</div>
-              <p className="text-2xs text-slate-400">18% hesitation rate on Question 1 reference assignment.</p>
+          {loading ? (
+            <div className="space-y-3">
+              {[1, 2].map(i => <div key={i} className="h-14 bg-slate-800/70 rounded animate-pulse" />)}
             </div>
-            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1">
-              <div className="font-bold text-slate-200">Short-Circuit Logical Evaluation</div>
-              <p className="text-2xs text-slate-400">12% student request rate for simplified plain language analogies.</p>
+          ) : alerts.length === 0 && recentSubmissions.length === 0 ? (
+            <p className="text-xs text-slate-400">
+              No pending OCR reviews or awaiting assignment submissions right now.
+            </p>
+          ) : (
+            <div className="space-y-3 text-xs">
+              {alerts.map((al) => (
+                <Link
+                  key={al.id}
+                  to={al.link || '/teacher/dashboard'}
+                  className="block p-3 bg-slate-950 hover:bg-slate-800/80 rounded-xl border border-amber-700/40 space-y-1 transition-colors"
+                >
+                  <div className="font-bold text-amber-300 flex items-center justify-between">
+                    <span>{al.type}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </div>
+                  <p className="text-2xs text-slate-300">{al.message}</p>
+                </Link>
+              ))}
+              {recentSubmissions.slice(0, 3).map((sub) => (
+                <div key={`${sub.id}-${sub.student_id || 'sub'}`} className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1">
+                  <div className="font-bold text-slate-200 flex items-center justify-between gap-2">
+                    <span className="truncate">{sub.title}</span>
+                    <Badge variant={sub.status === 'GRADED' ? 'success' : 'warning'}>{sub.status}</Badge>
+                  </div>
+                  <p className="text-2xs text-slate-400">
+                    Student: {sub.student_name || 'Student'}
+                    {sub.grade_score != null ? ` • Score: ${sub.grade_score}/${sub.max_score || 100}` : ' • Awaiting grade'}
+                  </p>
+                </div>
+              ))}
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

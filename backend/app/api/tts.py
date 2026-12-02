@@ -1,18 +1,22 @@
 import os
+import re
+from typing import Dict, Any
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import FileResponse
-from typing import Dict, Any
 from app.models.schemas import TTSRequest, TTSResponse
 from app.services.tts.neural_tts_service import tts_service
-from app.core.security import get_current_user
 from app.core.config import settings
+from app.core.security import get_current_user
+
+_VALID_TTS_FILENAME_RE = re.compile(r"^neural_[0-9a-f]{64}\.mp3$")
 
 router = APIRouter(prefix="/api/tts", tags=["Text-to-Speech Engine"])
+
 
 @router.get("/voices")
 async def list_configured_voices():
     """
-    Returns active Neural Voice configuration for English and Kannada.
+    Returns active Neural Voice configuration for English, Kannada, and Hindi.
     """
     return {
         "active_provider": settings.TTS_PROVIDER,
@@ -23,7 +27,7 @@ async def list_configured_voices():
                 "voice_id": settings.EDGE_VOICE_EN,
                 "provider": "edge_tts",
                 "tier": "free_human_neural",
-                "is_default": True
+                "is_default": True,
             },
             {
                 "language": "kn",
@@ -31,24 +35,33 @@ async def list_configured_voices():
                 "voice_id": settings.EDGE_VOICE_KN,
                 "provider": "edge_tts",
                 "tier": "free_human_neural",
-                "is_default": False
-            }
-        ]
+                "is_default": False,
+            },
+            {
+                "language": "hi",
+                "label": "Microsoft Neural (Swara - Hindi)",
+                "voice_id": settings.EDGE_VOICE_HI,
+                "provider": "edge_tts",
+                "tier": "free_human_neural",
+                "is_default": False,
+            },
+        ],
     }
+
 
 @router.post("", response_model=TTSResponse)
 @router.post("/synthesize", response_model=TTSResponse)
-async def generate_speech(req: TTSRequest):
+async def generate_speech(req: TTSRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """
-    Synthesizes natural, human-sounding speech using Microsoft Neural Speech Models (Edge TTS)
-    with local audio caching.
-    Supports native Kannada (Sapna) and natural English (Aria) with zero external API dependencies.
-    Guarantees accessible transcript is always delivered.
+    Synthesizes natural speech using Microsoft Neural Speech Models (Edge TTS)
+    with bounded speed-keyed audio caching.
+    Supports English (Prabhat), Kannada (Sapna), and Hindi (Swara).
     """
     res = await tts_service.synthesize(
         text=req.text,
         voice_id=req.voice_id,
-        language=req.language or "en"
+        language=req.language or "en",
+        speed=req.speed,
     )
 
     return TTSResponse(
@@ -58,15 +71,25 @@ async def generate_speech(req: TTSRequest):
         voice_name=res.get("voice_name", "Neural Voice"),
         voice_id=res.get("voice_id"),
         duration_estimate_sec=res.get("duration_estimate_sec", 5.0),
-        error_detail=res.get("error_detail")
+        error_detail=res.get("error_detail"),
     )
+
 
 @router.get("/audio/{filename}")
 async def get_cached_audio(filename: str):
     """
-    Serves cached audio streams.
+    Serves cached neural audio streams by 64-hex SHA-256 content key with path traversal defense.
+    Note: HTML <audio src> elements cannot attach Authorization headers directly; unguessable SHA-256 keys scope cache access.
     """
-    filepath = os.path.join(settings.AUDIO_CACHE_DIR, filename)
+    safe_name = os.path.basename(filename)
+    if safe_name != filename or not _VALID_TTS_FILENAME_RE.match(safe_name):
+        raise HTTPException(status_code=400, detail="Invalid audio filename")
+
+    cache_root = os.path.realpath(settings.AUDIO_CACHE_DIR)
+    filepath = os.path.realpath(os.path.join(cache_root, safe_name))
+    if os.path.commonpath([cache_root, filepath]) != cache_root:
+        raise HTTPException(status_code=400, detail="Invalid audio path")
+
     if not os.path.exists(filepath):
         raise HTTPException(status_code=404, detail="Audio file not found")
     return FileResponse(filepath, media_type="audio/mpeg")

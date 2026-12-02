@@ -4,7 +4,12 @@ import { KeyboardShortcutsModal } from './KeyboardShortcutsModal';
 import { api } from '../../services/api';
 
 const AuditoryOrientationContext = createContext(null);
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'https://edulearn-backend-n787.onrender.com';
+
+function resolveBrowserLang(lang) {
+  if (lang === 'kn') return 'kn-IN';
+  if (lang === 'hi') return 'hi-IN';
+  return 'en-US';
+}
 
 export function AuditoryOrientationProvider({ children }) {
   const { preferences, updatePreference, toggleTheme, isLight } = useAccessibility();
@@ -20,6 +25,9 @@ export function AuditoryOrientationProvider({ children }) {
   });
 
   const lastSpokenRef = useRef('');
+  const clearLastSpokenTimerRef = useRef(null);
+  const politeTimerRef = useRef(null);
+  const assertiveTimerRef = useRef(null);
   const currentSeqRef = useRef(0);
   const activeAudioRef = useRef(null);
   const audioCacheRef = useRef(new Map());
@@ -28,135 +36,159 @@ export function AuditoryOrientationProvider({ children }) {
   const focusDebounceRef = useRef(null);
   const isKeyboardNavRef = useRef(false);
 
-  // Stop any currently playing audio and cancel prior speech
   const stopCurrentAudio = useCallback(() => {
-    // 1. Immediately increment sequence so any in-flight fetches are dropped
     currentSeqRef.current++;
 
-    // 2. Abort active network request
     if (abortControllerRef.current) {
       try {
         abortControllerRef.current.abort();
-      } catch (e) {}
+      } catch {}
       abortControllerRef.current = null;
     }
 
-    // 3. Stop HTML5 Audio element immediately
     if (activeAudioRef.current) {
       try {
         activeAudioRef.current.pause();
         activeAudioRef.current.currentTime = 0;
         activeAudioRef.current.src = '';
-      } catch (e) {}
+      } catch {}
       activeAudioRef.current = null;
     }
 
-    // 4. Cancel any residual browser speech synthesis
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
-      } catch (e) {}
+      } catch {}
     }
   }, []);
 
-  // Single-channel Microsoft Edge Neural TTS voice synthesizer
-  const speakVoiceAnnouncement = useCallback(async (text) => {
-    if (!preferences.auditory_orientation) return;
-    if (!text || !text.trim()) return;
+  const speakWithBrowserFallback = useCallback((text, seq, onDone = null) => {
+    if (seq !== currentSeqRef.current) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      if (onDone) onDone();
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = preferences.speech_rate || 1.0;
+      utterance.lang = resolveBrowserLang(preferences.selected_language);
+      utterance.onend = () => {
+        if (onDone) onDone();
+      };
+      utterance.onerror = () => {
+        if (onDone) onDone();
+      };
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      if (onDone) onDone();
+    }
+  }, [preferences.speech_rate, preferences.selected_language]);
 
-    // Immediately stop prior audio so announcements never talk over each other
+  const speakVoiceAnnouncement = useCallback(async (text, { force = false, onDone = null } = {}) => {
+    if (!force && !preferences.auditory_orientation) {
+      if (onDone) onDone();
+      return;
+    }
+    if (!text || !text.trim()) {
+      if (onDone) onDone();
+      return;
+    }
+
     stopCurrentAudio();
-
-    // Assign a unique monotonically increasing sequence token for this speech request
     const mySeq = ++currentSeqRef.current;
 
     const lang = preferences.selected_language || 'en';
-    const cacheKey = `${text.trim()}_${lang}`;
+    const rate = preferences.speech_rate || 1.0;
+    const cleanText = text.trim();
+    const cacheKey = `${cleanText}_${lang}_${rate}`;
 
-    // 1. Play from in-memory cache if already synthesized (<5ms latency)
     if (audioCacheRef.current.has(cacheKey)) {
       const cachedUrl = audioCacheRef.current.get(cacheKey);
-      if (mySeq !== currentSeqRef.current) return; // Stale request
-
+      if (mySeq !== currentSeqRef.current) return;
       try {
         const audio = new Audio(cachedUrl);
-        audio.playbackRate = preferences.speech_rate || 1.0;
+        audio.playbackRate = rate;
         activeAudioRef.current = audio;
         audio.onended = () => {
           if (activeAudioRef.current === audio) activeAudioRef.current = null;
+          if (onDone) onDone();
+        };
+        audio.onerror = () => {
+          if (activeAudioRef.current === audio) activeAudioRef.current = null;
+          speakWithBrowserFallback(cleanText, mySeq, onDone);
         };
         await audio.play();
         return;
-      } catch (err) {
+      } catch {
         if (mySeq !== currentSeqRef.current) return;
       }
     }
 
-    // 2. Fetch from backend Edge TTS
     try {
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
-      const res = await api.synthesizeTTS(text.trim(), lang);
+      const res = await api.synthesizeTTS(cleanText, lang, null, {
+        signal: controller.signal,
+        speed: rate
+      });
 
-      // CRUCIAL: If a newer announcement started while we were fetching, discard this one!
-      if (mySeq !== currentSeqRef.current) {
-        return;
-      }
+      if (mySeq !== currentSeqRef.current) return;
 
       if (res && res.audio_url && !res.use_browser_fallback) {
-        const audioUrl = res.audio_url.startsWith('http') ? res.audio_url : `${API_BASE}${res.audio_url}`;
-        audioCacheRef.current.set(cacheKey, audioUrl);
-
-        if (mySeq !== currentSeqRef.current) return;
-
-        const audio = new Audio(audioUrl);
-        audio.playbackRate = preferences.speech_rate || 1.0;
-
-        // Ensure any previous audio is completely silenced
-        if (activeAudioRef.current) {
-          try {
-            activeAudioRef.current.pause();
-            activeAudioRef.current.currentTime = 0;
-          } catch (e) {}
-        }
-
+        audioCacheRef.current.set(cacheKey, res.audio_url);
+        const audio = new Audio(res.audio_url);
+        audio.playbackRate = rate;
         activeAudioRef.current = audio;
         audio.onended = () => {
           if (activeAudioRef.current === audio) activeAudioRef.current = null;
+          if (onDone) onDone();
         };
-
+        audio.onerror = () => {
+          if (activeAudioRef.current === audio) activeAudioRef.current = null;
+          speakWithBrowserFallback(cleanText, mySeq, onDone);
+        };
         await audio.play();
+      } else {
+        speakWithBrowserFallback(cleanText, mySeq, onDone);
       }
     } catch (err) {
-      // If aborted or newer speech took over, do nothing
-      if (mySeq !== currentSeqRef.current || err.name === 'AbortError') return;
-      console.warn('Edge TTS announcement notice:', err.message);
+      if (mySeq !== currentSeqRef.current || err?.name === 'AbortError') return;
+      speakWithBrowserFallback(cleanText, mySeq, onDone);
     }
-  }, [preferences.auditory_orientation, preferences.speech_rate, preferences.selected_language, stopCurrentAudio]);
+  }, [preferences.auditory_orientation, preferences.speech_rate, preferences.selected_language, stopCurrentAudio, speakWithBrowserFallback]);
 
-  // Core announcement method with debouncing to prevent rapid back-to-back overlapping
-  const announce = useCallback((text, priority = 'polite', speakVoice = true) => {
+  const speakDocumentText = useCallback((text, onDone = null) => {
+    if (!text || !text.trim()) return;
+    stopCurrentAudio();
+    const mySeq = ++currentSeqRef.current;
+    speakWithBrowserFallback(text.trim(), mySeq, onDone);
+  }, [stopCurrentAudio, speakWithBrowserFallback]);
+
+  const announce = useCallback((text, priority = 'polite', speakVoice = true, { forceSpeak = false } = {}) => {
     if (!text || text === lastSpokenRef.current) return;
     lastSpokenRef.current = text;
 
     if (priority === 'assertive') {
+      if (assertiveTimerRef.current) clearTimeout(assertiveTimerRef.current);
       setAssertiveMessage('');
-      setTimeout(() => setAssertiveMessage(text), 20);
+      assertiveTimerRef.current = setTimeout(() => setAssertiveMessage(text), 20);
     } else {
+      if (politeTimerRef.current) clearTimeout(politeTimerRef.current);
       setLiveMessage('');
-      setTimeout(() => setLiveMessage(text), 20);
+      politeTimerRef.current = setTimeout(() => setLiveMessage(text), 20);
     }
 
-    if (speakVoice && preferences.auditory_orientation) {
+    if (speakVoice && (forceSpeak || preferences.auditory_orientation)) {
       if (announceDebounceRef.current) clearTimeout(announceDebounceRef.current);
       announceDebounceRef.current = setTimeout(() => {
-        speakVoiceAnnouncement(text);
+        speakVoiceAnnouncement(text, { force: forceSpeak });
       }, 50);
     }
 
-    // Auto-clear message cache after 4 seconds
-    setTimeout(() => {
+    if (clearLastSpokenTimerRef.current) clearTimeout(clearLastSpokenTimerRef.current);
+    clearLastSpokenTimerRef.current = setTimeout(() => {
       lastSpokenRef.current = '';
     }, 4000);
   }, [preferences.auditory_orientation, speakVoiceAnnouncement]);
@@ -179,82 +211,57 @@ export function AuditoryOrientationProvider({ children }) {
     announce(fullText, 'assertive', true);
   }, [currentOrientation, announce]);
 
-  // ---------------------------------------------------------------------------
-  // Tab-Key & Focus Listener for Blind Navigation (Speaks element role & name)
-  // ONLY fires when user is jumping with Tab key to eliminate mouse click overlap!
-  // ---------------------------------------------------------------------------
   useEffect(() => {
-    // Only flag keyboard nav on Tab / Shift+Tab
     const handleKeyDownCapture = (e) => {
       if (e.key === 'Tab') {
         isKeyboardNavRef.current = true;
       }
     };
-
-    // Any mouse click resets the keyboard nav flag
     const handlePointerDownCapture = () => {
       isKeyboardNavRef.current = false;
     };
 
     const handleFocusIn = (e) => {
-      if (!preferences.auditory_orientation) return;
-      // CRITICAL: Only announce focused key names if the user jumped here via TAB key!
-      // This prevents mouse clicks and auto-route focus from speaking twice!
-      if (!isKeyboardNavRef.current) return;
-
+      if (!preferences.auditory_orientation || !isKeyboardNavRef.current) return;
       const target = e.target;
       if (!target || target === document.body || target.id === 'root') return;
 
       const tag = target.tagName ? target.tagName.toLowerCase() : '';
       const role = target.getAttribute('role') || '';
-
-      // Ignore structural containers without interactive meaning
       if (['div', 'section', 'article', 'main', 'header', 'footer', 'span'].includes(tag) && !role && target.tabIndex < 0) {
         return;
       }
 
-      // Determine control type
       let typeLabel = 'Item';
-      if (tag === 'button' || role === 'button') {
-        typeLabel = 'Button';
-      } else if (tag === 'a' || role === 'link') {
-        typeLabel = 'Link';
-      } else if (tag === 'input') {
+      if (tag === 'button' || role === 'button') typeLabel = 'Button';
+      else if (tag === 'a' || role === 'link') typeLabel = 'Link';
+      else if (tag === 'input') {
         const inputType = (target.getAttribute('type') || 'text').toLowerCase();
-        if (inputType === 'checkbox') {
-          typeLabel = `Checkbox, ${target.checked ? 'checked' : 'not checked'}`;
-        } else if (inputType === 'radio') {
-          typeLabel = `Radio button, ${target.checked ? 'selected' : 'not selected'}`;
-        } else if (inputType === 'password') {
-          typeLabel = 'Password field';
-        } else if (inputType === 'search') {
-          typeLabel = 'Search input';
-        } else {
-          typeLabel = 'Text input';
-        }
-      } else if (tag === 'textarea') {
-        typeLabel = 'Text area';
-      } else if (tag === 'select') {
-        typeLabel = 'Dropdown selection';
-      } else if (role === 'tab') {
-        typeLabel = `Tab, ${target.getAttribute('aria-selected') === 'true' ? 'selected' : ''}`;
-      } else if (role === 'menuitem') {
-        typeLabel = 'Menu item';
-      } else if (['h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(tag)) {
-        typeLabel = 'Heading';
-      } else if (role) {
-        typeLabel = role;
-      }
+        if (inputType === 'checkbox') typeLabel = `Checkbox, ${target.checked ? 'checked' : 'not checked'}`;
+        else if (inputType === 'radio') typeLabel = `Radio button, ${target.checked ? 'selected' : 'not selected'}`;
+        else if (inputType === 'password') typeLabel = 'Password field';
+        else if (inputType === 'search') typeLabel = 'Search input';
+        else typeLabel = 'Text input';
+      } else if (tag === 'textarea') typeLabel = 'Text area';
+      else if (tag === 'select') typeLabel = 'Dropdown selection';
+      else if (role === 'tab') typeLabel = `Tab, ${target.getAttribute('aria-selected') === 'true' ? 'selected' : ''}`;
+      else if (role === 'menuitem') typeLabel = 'Menu item';
+      else if (['h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(tag)) typeLabel = 'Heading';
+      else if (role) typeLabel = role;
 
-      // Extract accessible label/name
       let name = target.getAttribute('aria-label') || '';
       if (!name && target.getAttribute('aria-labelledby')) {
         const labelledBy = document.getElementById(target.getAttribute('aria-labelledby'));
         if (labelledBy) name = labelledBy.innerText || labelledBy.textContent || '';
       }
-      if (!name && (tag === 'input' || tag === 'textarea')) {
-        const labelEl = document.querySelector(`label[for="${target.id}"]`);
-        if (labelEl) name = labelEl.innerText || labelEl.textContent || '';
+      if (!name && (tag === 'input' || tag === 'textarea' || tag === 'select')) {
+        if (target.labels && target.labels.length > 0) {
+          name = target.labels[0].innerText || target.labels[0].textContent || '';
+        } else if (target.id) {
+          const escapedId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(target.id) : target.id.replace(/"/g, '\\"');
+          const labelEl = document.querySelector(`label[for="${escapedId}"]`);
+          if (labelEl) name = labelEl.innerText || labelEl.textContent || '';
+        }
         if (!name) name = target.placeholder || target.title || '';
       }
       if (!name) {
@@ -265,8 +272,6 @@ export function AuditoryOrientationProvider({ children }) {
       if (!cleanName && typeLabel === 'Item') return;
 
       const announcementText = cleanName ? `${typeLabel}: ${cleanName}` : typeLabel;
-
-      // 80ms debounce so rapid Tabbing speaks only the final target element
       if (focusDebounceRef.current) clearTimeout(focusDebounceRef.current);
       focusDebounceRef.current = setTimeout(() => {
         speakVoiceAnnouncement(announcementText);
@@ -283,78 +288,80 @@ export function AuditoryOrientationProvider({ children }) {
       document.removeEventListener('focusin', handleFocusIn, true);
       if (focusDebounceRef.current) clearTimeout(focusDebounceRef.current);
       if (announceDebounceRef.current) clearTimeout(announceDebounceRef.current);
+      if (clearLastSpokenTimerRef.current) clearTimeout(clearLastSpokenTimerRef.current);
+      if (politeTimerRef.current) clearTimeout(politeTimerRef.current);
+      if (assertiveTimerRef.current) clearTimeout(assertiveTimerRef.current);
     };
   }, [preferences.auditory_orientation, speakVoiceAnnouncement]);
 
-  // Global Keyboard Shortcuts Dispatcher
   useEffect(() => {
     const handleKeyDown = (e) => {
       const activeTag = document.activeElement?.tagName?.toLowerCase();
-      const isInput = activeTag === 'input' || activeTag === 'textarea' || document.activeElement?.isContentEditable;
+      const isInput = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select' || document.activeElement?.isContentEditable;
 
-      // Escape: Cancel speech or close shortcuts modal
       if (e.key === 'Escape') {
         stopCurrentAudio();
-        if (shortcutsModalOpen) {
+        if (shortcutsModalOpen && !e.defaultPrevented) {
           setShortcutsModalOpen(false);
         }
         return;
       }
 
-      // Alt + O: Spatial Orientation
       if (e.altKey && (e.key === 'o' || e.key === 'O')) {
         e.preventDefault();
         triggerFullOrientation();
         return;
       }
 
-      // Alt + T: Toggle Theme
       if (e.altKey && (e.key === 't' || e.key === 'T')) {
         e.preventDefault();
+        const nextIsLight = !isLight;
         toggleTheme();
-        announce(isLight ? "Dark theme enabled." : "Light theme enabled.", "polite", true);
+        announce(nextIsLight ? 'Light theme enabled.' : 'Dark theme enabled.', 'polite', true);
         return;
       }
 
-      // Alt + V: Toggle Voice Announcements
       if (e.altKey && (e.key === 'v' || e.key === 'V')) {
         e.preventDefault();
         const nextVal = !preferences.auditory_orientation;
         updatePreference('auditory_orientation', nextVal);
-        announce(nextVal ? "Auditory speech cues enabled." : "Auditory speech cues disabled.", "polite", true);
+        if (!nextVal) stopCurrentAudio();
+        announce(
+          nextVal ? 'Auditory speech cues enabled.' : 'Auditory speech cues disabled.',
+          'polite',
+          nextVal,
+          { forceSpeak: nextVal }
+        );
         return;
       }
 
-      // Alt + H or '?' (when not typing in an input): Open Shortcuts Help
       if ((e.altKey && (e.key === 'h' || e.key === 'H')) || (!isInput && e.key === '?')) {
         e.preventDefault();
-        setShortcutsModalOpen(prev => {
-          const next = !prev;
-          announce(next ? "Keyboard Shortcuts Guide opened. Press Escape to close." : "Shortcuts guide closed.", "polite", true);
-          return next;
-        });
+        const nextOpen = !shortcutsModalOpen;
+        setShortcutsModalOpen(nextOpen);
+        announce(
+          nextOpen ? 'Keyboard Shortcuts Guide opened. Press Escape to close.' : 'Shortcuts guide closed.',
+          'polite',
+          true
+        );
         return;
       }
 
-      // Alt + P: Toggle Lesson Audio Play/Pause
       if (e.altKey && (e.key === 'p' || e.key === 'P')) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('accessed:toggle-audio'));
         return;
       }
 
-      // Alt + S: Toggle Lesson Simplification
       if (e.altKey && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('accessed:toggle-simplify'));
         return;
       }
 
-      // Alt + A: Focus AI Tutor Input
       if (e.altKey && (e.key === 'a' || e.key === 'A')) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('accessed:focus-ai'));
-        return;
       }
     };
 
@@ -370,6 +377,7 @@ export function AuditoryOrientationProvider({ children }) {
         announce,
         triggerFullOrientation,
         stopCurrentAudio,
+        speakDocumentText,
         liveMessage,
         shortcutsModalOpen,
         openShortcutsModal: () => setShortcutsModalOpen(true),
@@ -378,7 +386,6 @@ export function AuditoryOrientationProvider({ children }) {
     >
       {children}
 
-      {/* ARIA Live Regions for Native Screen Readers */}
       <div
         role="status"
         aria-live="polite"
@@ -399,7 +406,6 @@ export function AuditoryOrientationProvider({ children }) {
         {assertiveMessage}
       </div>
 
-      {/* Global Accessible Keyboard Shortcuts Guide Dialog */}
       <KeyboardShortcutsModal
         isOpen={shortcutsModalOpen}
         onClose={() => setShortcutsModalOpen(false)}

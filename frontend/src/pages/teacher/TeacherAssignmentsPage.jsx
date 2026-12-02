@@ -8,18 +8,14 @@ import { Modal } from '../../components/ui/Modal';
 import {
   FileCheck2,
   Plus,
-  Clock,
   CheckCircle2,
   AlertCircle,
-  MessageSquare,
   BookOpen,
   Calendar,
   Award,
   Trash2,
   Edit,
-  ExternalLink,
   Search,
-  Filter,
   Check,
   Sparkles
 } from 'lucide-react';
@@ -59,27 +55,16 @@ export function TeacherAssignmentsPage() {
   const [gradeFeedback, setGradeFeedback] = useState('');
   const [grading, setGrading] = useState(false);
 
-  useEffect(() => {
-    updateOrientation({
-      location: 'Coursework & Assignment Suite',
-      section: 'Assignments Management',
-      actions: ['Create new assignment', 'Assign coursework to students', 'Evaluate submissions']
-    });
-    loadData();
-  }, []);
-
-  const loadData = async () => {
+  const loadData = React.useCallback(async () => {
     setLoading(true);
     try {
       const [coursesData, asgsData] = await Promise.all([
         api.getCourses(user?.id).catch(() => []),
-        api.getAssignments().catch(() => [])
+        api.getAssignments(null, user?.id).catch(() => [])
       ]);
       const courseList = Array.isArray(coursesData) ? coursesData : [];
       setCourses(courseList);
-      if (courseList.length > 0 && !newCourseId) {
-        setNewCourseId(courseList[0].id);
-      }
+      setNewCourseId((prev) => (prev || (courseList.length > 0 ? courseList[0].id : '')));
       const asgList = Array.isArray(asgsData) ? asgsData : [];
       setAssignments(asgList);
       announce(`Loaded ${asgList.length} assignments across ${courseList.length} courses.`, 'polite');
@@ -89,7 +74,16 @@ export function TeacherAssignmentsPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.id, announce]);
+
+  useEffect(() => {
+    updateOrientation({
+      location: 'Coursework & Assignment Suite',
+      section: 'Assignments Management',
+      actions: ['Create new assignment', 'Assign coursework to students', 'Evaluate submissions']
+    });
+    loadData();
+  }, [updateOrientation, loadData]);
 
   const handleCloseCreateModal = React.useCallback(() => {
     setCreateModalOpen(false);
@@ -305,7 +299,7 @@ export function TeacherAssignmentsPage() {
             <div className="text-2xs font-mono uppercase text-slate-400 font-semibold">Pending Submissions</div>
             <div className="text-2xl font-bold text-amber-300">{pendingSubmissions}</div>
           </div>
-          <div className="p-4 rounded-xl bg-slate-900 border border-amber-600/40 bg-amber-950/20 space-y-1">
+          <div className="p-4 rounded-xl border border-amber-600/40 bg-amber-950/20 space-y-1">
             <div className="text-2xs font-mono uppercase text-amber-300 font-semibold">Needs Review</div>
             <div className="text-2xl font-bold text-amber-400">{needsGrading}</div>
           </div>
@@ -584,10 +578,11 @@ export function TeacherAssignmentsPage() {
           {createMode === 'ai' ? (
             <div className="space-y-4 pt-1">
               <div className="space-y-1.5">
-                <label className="block font-bold text-slate-200">
+                <label htmlFor="asg-ai-course" className="block font-bold text-slate-200">
                   Target Curriculum Course *
                 </label>
                 <select
+                  id="asg-ai-course"
                   value={newCourseId}
                   onChange={(e) => setNewCourseId(e.target.value)}
                   className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
@@ -601,10 +596,11 @@ export function TeacherAssignmentsPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="block font-bold text-slate-200">
+                <label htmlFor="asg-ai-topic" className="block font-bold text-slate-200">
                   What technical topic / problem do you want to assign? *
                 </label>
                 <input
+                  id="asg-ai-topic"
                   type="text"
                   placeholder="e.g. Memory aliasing & mutable object mutation proofs in Python"
                   value={aiTopic}
@@ -614,10 +610,11 @@ export function TeacherAssignmentsPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="block font-bold text-slate-200">
+                <label htmlFor="asg-ai-difficulty" className="block font-bold text-slate-200">
                   Difficulty Level
                 </label>
                 <select
+                  id="asg-ai-difficulty"
                   value={aiDifficulty}
                   onChange={(e) => setAiDifficulty(e.target.value)}
                   className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
@@ -677,10 +674,11 @@ export function TeacherAssignmentsPage() {
             <>
               {/* Select Course */}
               <div className="space-y-1.5">
-                <label className="block font-bold text-slate-200">
+                <label htmlFor="asg-manual-course" className="block font-bold text-slate-200">
                   Target Curriculum Course *
                 </label>
                 <select
+                  id="asg-manual-course"
                   value={newCourseId}
                   onChange={(e) => setNewCourseId(e.target.value)}
                   className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
@@ -695,10 +693,11 @@ export function TeacherAssignmentsPage() {
 
               {/* Assignment Title */}
               <div className="space-y-1.5">
-                <label className="block font-bold text-slate-200">
+                <label htmlFor="asg-manual-title" className="block font-bold text-slate-200">
                   Assignment Title *
                 </label>
                 <input
+                  id="asg-manual-title"
                   type="text"
                   placeholder="e.g. Problem Set 1: Memory Layout & Mutable Reference Aliasing"
                   value={newTitle}
@@ -709,10 +708,11 @@ export function TeacherAssignmentsPage() {
 
           {/* Instructions */}
           <div className="space-y-1.5">
-            <label className="block font-bold text-slate-200">
+            <label htmlFor="asg-manual-instructions" className="block font-bold text-slate-200">
               Instructions & Pedagogical Guidance *
             </label>
             <textarea
+              id="asg-manual-instructions"
               rows={5}
               placeholder="Provide clear prompt requirements, code samples to analyze, and submission guidelines..."
               value={newInstructions}
@@ -724,10 +724,11 @@ export function TeacherAssignmentsPage() {
           {/* Due Date & Max Score */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="block font-bold text-slate-200">
+              <label htmlFor="asg-manual-due" className="block font-bold text-slate-200">
                 Due Date (Optional)
               </label>
               <input
+                id="asg-manual-due"
                 type="date"
                 value={newDueDate}
                 onChange={(e) => setNewDueDate(e.target.value)}
@@ -736,10 +737,11 @@ export function TeacherAssignmentsPage() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="block font-bold text-slate-200">
+              <label htmlFor="asg-manual-maxscore" className="block font-bold text-slate-200">
                 Maximum Score (Points)
               </label>
               <input
+                id="asg-manual-maxscore"
                 type="number"
                 min={10}
                 max={500}
@@ -787,9 +789,9 @@ export function TeacherAssignmentsPage() {
 
             {/* Student Response Display */}
             <div className="space-y-1.5">
-              <label className="block font-bold text-amber-300">
+              <span className="block font-bold text-amber-300">
                 Student's Submitted Work:
-              </label>
+              </span>
               <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-xl font-mono text-xs text-slate-100 whitespace-pre-wrap max-h-48 overflow-y-auto leading-relaxed">
                 {selectedAsgForGrading.submission_content || 'No text submitted.'}
               </div>
@@ -797,10 +799,11 @@ export function TeacherAssignmentsPage() {
 
             {/* Score Input */}
             <div className="space-y-1.5">
-              <label className="block font-bold text-slate-200">
+              <label htmlFor="grade-score-input" className="block font-bold text-slate-200">
                 Awarded Score (0 to {selectedAsgForGrading.max_score || 100}) *
               </label>
               <input
+                id="grade-score-input"
                 type="number"
                 min={0}
                 max={selectedAsgForGrading.max_score || 100}
@@ -813,10 +816,11 @@ export function TeacherAssignmentsPage() {
 
             {/* Teacher Feedback Textarea */}
             <div className="space-y-1.5">
-              <label className="block font-bold text-slate-200">
+              <label htmlFor="grade-feedback-input" className="block font-bold text-slate-200">
                 Instructor Evaluation Feedback & Commentary *
               </label>
               <textarea
+                id="grade-feedback-input"
                 rows={4}
                 value={gradeFeedback}
                 onChange={(e) => setGradeFeedback(e.target.value)}

@@ -11,14 +11,15 @@ export function OrientationBar() {
   const [showLanguageMenu, setShowLanguageMenu] = useState(false);
 
   const handleToggleTheme = () => {
+    const nextIsLight = !isLight;
     toggleTheme();
-    announce(isLight ? "Dark theme enabled." : "Light theme enabled.", "polite");
+    announce(nextIsLight ? 'Light theme enabled.' : 'Dark theme enabled.', 'polite');
   };
 
   return (
     <nav
       aria-label="Auditory Orientation and Quick Accessibility Toolbar"
-      className="bg-slate-950/95 border-b border-slate-800 text-xs text-slate-300 py-1.5 px-4 backdrop-blur-md sticky top-0 z-40"
+      className="bg-slate-950/95 border-b border-slate-800 text-xs text-slate-300 py-1.5 px-4 backdrop-blur-md"
     >
       <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
         {/* Left: Orientation status trigger */}

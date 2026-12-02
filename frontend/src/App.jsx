@@ -2,7 +2,7 @@ import React from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AccessibilityProvider } from './features/accessibility/AccessibilityContext';
 import { AuditoryOrientationProvider } from './features/accessibility/AuditoryOrientationContext';
-import { AuthProvider } from './features/auth/AuthContext';
+import { AuthProvider, useAuth } from './features/auth/AuthContext';
 import { ToastProvider } from './components/common/ToastContext';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 
@@ -51,101 +51,114 @@ import {
   TeacherAnalyticsPage
 } from './pages/teacher/TeacherCurriculumPages';
 
+function RoleAwareLearningShell() {
+  const { isTeacher } = useAuth();
+  return isTeacher ? <TeacherLayout /> : <StudentLayout />;
+}
+
 export default function App() {
   return (
-    <AccessibilityProvider>
-      <AuditoryOrientationProvider>
-        <AuthProvider>
+    <AuthProvider>
+      <AccessibilityProvider>
+        <AuditoryOrientationProvider>
           <ToastProvider>
             <ErrorBoundary>
               <HashRouter>
-              <Routes>
-                {/* Public Experience */}
-                <Route path="/" element={<PublicLayout />}>
-                  <Route index element={<HomePage />} />
-                  <Route path="product" element={<ProductPage />} />
-                  <Route path="accessibility" element={<AccessibilityPage />} />
-                  <Route path="ai" element={<AIPage />} />
-                  <Route path="solutions" element={<SolutionsPage />} />
-                  <Route path="about" element={<AboutPage />} />
-                  <Route path="contact" element={<ContactPage />} />
-                  <Route path="accessibility-statement" element={<AccessibilityStatement />} />
-                  <Route path="privacy" element={<PrivacyPage />} />
-                  <Route path="terms" element={<TermsPage />} />
+                <Routes>
+                  {/* Public Experience */}
+                  <Route path="/" element={<PublicLayout />}>
+                    <Route index element={<HomePage />} />
+                    <Route path="product" element={<ProductPage />} />
+                    <Route path="accessibility" element={<AccessibilityPage />} />
+                    <Route path="ai" element={<AIPage />} />
+                    <Route path="solutions" element={<SolutionsPage />} />
+                    <Route path="about" element={<AboutPage />} />
+                    <Route path="contact" element={<ContactPage />} />
+                    <Route path="accessibility-statement" element={<AccessibilityStatement />} />
+                    <Route path="privacy" element={<PrivacyPage />} />
+                    <Route path="terms" element={<TermsPage />} />
+                    <Route
+                      path="signin"
+                      element={
+                        <PublicAuthRoute>
+                          <SignInPage />
+                        </PublicAuthRoute>
+                      }
+                    />
+                    <Route
+                      path="get-started"
+                      element={
+                        <PublicAuthRoute>
+                          <SignUpPage />
+                        </PublicAuthRoute>
+                      }
+                    />
+                  </Route>
+
+                  {/* Authenticated Course Reader & Quiz Routes (M-19) */}
                   <Route
-                    path="signin"
                     element={
-                      <PublicAuthRoute>
-                        <SignInPage />
-                      </PublicAuthRoute>
+                      <ProtectedRoute>
+                        <RoleAwareLearningShell />
+                      </ProtectedRoute>
                     }
-                  />
+                  >
+                    <Route path="courses/:courseSlug" element={<CourseDetailPage />} />
+                    <Route path="courses/:courseSlug/lessons/:lessonSlug" element={<LessonReaderPage />} />
+                    <Route path="quizzes/:quizId" element={<QuizPage />} />
+                  </Route>
+
+                  {/* Student Portal */}
                   <Route
-                    path="get-started"
+                    path="/student"
                     element={
-                      <PublicAuthRoute>
-                        <SignUpPage />
-                      </PublicAuthRoute>
+                      <ProtectedRoute allowedRole="STUDENT">
+                        <StudentLayout />
+                      </ProtectedRoute>
                     }
-                  />
+                  >
+                    <Route index element={<StudentDashboard />} />
+                    <Route path="courses" element={<CourseLibraryPage />} />
+                    <Route path="explore" element={<CourseLibraryPage />} />
+                    <Route path="documents" element={<StudentDocumentsPage />} />
+                    <Route path="courses/:courseSlug" element={<CourseDetailPage />} />
+                    <Route path="ai-tutor" element={<AITutorPage />} />
+                    <Route path="assignments" element={<AssignmentsPage />} />
+                    <Route path="revision" element={<RevisionPage />} />
+                    <Route path="progress" element={<ProgressPage />} />
+                    <Route path="accessibility-center" element={<AccessibilityCenterPage />} />
+                    <Route path="profile" element={<ProfilePage />} />
+                  </Route>
 
-                  {/* Standalone Course Details, Lesson Reader, and Quizzes */}
-                  <Route path="courses/:courseSlug" element={<CourseDetailPage />} />
-                  <Route path="courses/:courseSlug/lessons/:lessonSlug" element={<LessonReaderPage />} />
-                  <Route path="quizzes/:quizId" element={<QuizPage />} />
-                </Route>
+                  {/* Teacher Portal */}
+                  <Route
+                    path="/teacher"
+                    element={
+                      <ProtectedRoute allowedRole="TEACHER">
+                        <TeacherLayout />
+                      </ProtectedRoute>
+                    }
+                  >
+                    <Route index element={<TeacherDashboard />} />
+                    <Route path="classes" element={<ClassesManagementPage />} />
+                    <Route path="courses" element={<TeacherCoursesPage />} />
+                    <Route path="courses/:courseSlug" element={<CourseDetailPage />} />
+                    <Route path="documents" element={<DocumentProcessingPage />} />
+                    <Route path="assignments" element={<TeacherAssignmentsPage />} />
+                    <Route path="accessibility-preview" element={<TeacherAccessibilityPreview />} />
+                    <Route path="ai-assistant" element={<TeacherAIAssistantPage />} />
+                    <Route path="analytics" element={<TeacherAnalyticsPage />} />
+                    <Route path="lessons/new" element={<LessonBuilderPage />} />
+                  </Route>
 
-                {/* Student Portal (Strictly guarded for STUDENTS only) */}
-                <Route
-                  path="/student"
-                  element={
-                    <ProtectedRoute allowedRole="STUDENT">
-                      <StudentLayout />
-                    </ProtectedRoute>
-                  }
-                >
-                  <Route index element={<StudentDashboard />} />
-                  <Route path="courses" element={<CourseLibraryPage />} />
-                  <Route path="explore" element={<CourseLibraryPage />} />
-                  <Route path="documents" element={<StudentDocumentsPage />} />
-                  <Route path="courses/:courseSlug" element={<CourseDetailPage />} />
-                  <Route path="ai-tutor" element={<AITutorPage />} />
-                  <Route path="assignments" element={<AssignmentsPage />} />
-                  <Route path="revision" element={<RevisionPage />} />
-                  <Route path="progress" element={<ProgressPage />} />
-                  <Route path="accessibility-center" element={<AccessibilityCenterPage />} />
-                  <Route path="profile" element={<ProfilePage />} />
-                </Route>
-
-                {/* Teacher Portal (Strictly guarded for TEACHERS only) */}
-                <Route
-                  path="/teacher"
-                  element={
-                    <ProtectedRoute allowedRole="TEACHER">
-                      <TeacherLayout />
-                    </ProtectedRoute>
-                  }
-                >
-                  <Route index element={<TeacherDashboard />} />
-                  <Route path="classes" element={<ClassesManagementPage />} />
-                  <Route path="courses" element={<TeacherCoursesPage />} />
-                  <Route path="courses/:courseSlug" element={<CourseDetailPage />} />
-                  <Route path="documents" element={<DocumentProcessingPage />} />
-                  <Route path="assignments" element={<TeacherAssignmentsPage />} />
-                  <Route path="accessibility-preview" element={<TeacherAccessibilityPreview />} />
-                  <Route path="ai-assistant" element={<TeacherAIAssistantPage />} />
-                  <Route path="analytics" element={<TeacherAnalyticsPage />} />
-                  <Route path="lessons/new" element={<LessonBuilderPage />} />
-                </Route>
-
-                {/* Catch-all redirect to Home */}
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </HashRouter>
-          </ErrorBoundary>
-        </ToastProvider>
-      </AuthProvider>
-    </AuditoryOrientationProvider>
-  </AccessibilityProvider>
+                  {/* Catch-all redirect to Home */}
+                  <Route path="*" element={<Navigate to="/" replace />} />
+                </Routes>
+              </HashRouter>
+            </ErrorBoundary>
+          </ToastProvider>
+        </AuditoryOrientationProvider>
+      </AccessibilityProvider>
+    </AuthProvider>
   );
 }

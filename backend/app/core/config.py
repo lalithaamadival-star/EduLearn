@@ -8,12 +8,19 @@ class Settings(BaseSettings):
     HOST: str = "0.0.0.0"
     FRONTEND_URL: str = "http://localhost:5173"
     BACKEND_URL: str = "http://localhost:8000"
+    CORS_ORIGINS: str = ""
+    MAX_UPLOAD_BYTES: int = 50 * 1024 * 1024
 
-    # Supabase & Database Configuration
-    SUPABASE_URL: str = "https://kifrsztsdyohfxlfhiih.supabase.co"
-    SUPABASE_ANON_KEY: str = "sb_publishable_XIXJggVvrwFoo3Ta9_lJ2w_vUoYWHWY"
+    # Supabase & Database Configuration (must be supplied via environment / .env)
+    SUPABASE_URL: str = ""
+    SUPABASE_ANON_KEY: str = ""
     SUPABASE_SERVICE_ROLE_KEY: str = ""
-    DATABASE_URL: str = "postgresql://postgres.kifrsztsdyohfxlfhiih:vZvJPoTqztvdm45J@aws-0-ap-northeast-2.pooler.supabase.com:6543/postgres"
+    DATABASE_URL: str = ""
+
+    # Authentication & Session Signing (supply a high-entropy AUTH_SECRET_KEY in env)
+    AUTH_SECRET_KEY: str = ""
+    AUTH_TOKEN_TTL_SECONDS: int = 604800
+    TEACHER_INVITE_CODE: str = ""
 
     # Primary AI Provider (Groq)
     PRIMARY_AI_PROVIDER: str = "groq"
@@ -34,6 +41,7 @@ class Settings(BaseSettings):
     TTS_PROVIDER: str = "edge_tts" # Free human neural voices (no API key required)
     EDGE_VOICE_EN: str = "en-IN-PrabhatNeural"
     EDGE_VOICE_KN: str = "kn-IN-SapnaNeural"
+    EDGE_VOICE_HI: str = "hi-IN-SwaraNeural"
 
     # Local Cache
     AUDIO_CACHE_DIR: str = "./cache/audio"

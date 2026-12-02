@@ -80,6 +80,9 @@ export function DocumentProcessingPage() {
     setSelectedJob(job);
     setEditedMarkdown(job.extracted_markdown || '');
     setTeacherNotes(job.teacher_notes || '');
+    setSaveSuccessMsg('');
+    setDocQuizPushed(false);
+    setActiveReviewTab('editor');
     setReviewModalOpen(true);
     announce(`Opened review editor for ${job.file_name}.`, 'polite');
   };
@@ -109,8 +112,20 @@ export function DocumentProcessingPage() {
     if (!selectedJob) return;
     setPublishing(true);
     try {
+      const hasUnsavedChanges =
+        editedMarkdown !== (selectedJob.extracted_markdown || '') ||
+        teacherNotes !== (selectedJob.teacher_notes || '');
+      if (hasUnsavedChanges) {
+        const synced = await api.reviewDocument(selectedJob.job_id, {
+          extracted_markdown: editedMarkdown,
+          teacher_notes: teacherNotes,
+          status: 'READY'
+        });
+        setSelectedJob((prev) => ({ ...prev, ...synced }));
+      }
+
       const res = await api.publishDocument(selectedJob.job_id);
-      setJobs(prev => prev.map(j => j.job_id === selectedJob.job_id ? { ...j, status: 'PUBLISHED' } : j));
+      setJobs(prev => prev.map(j => j.job_id === selectedJob.job_id ? { ...j, extracted_markdown: editedMarkdown, teacher_notes: teacherNotes, status: 'PUBLISHED' } : j));
       setReviewModalOpen(false);
       toast.success(`Published as lesson: "${res.lesson.title}"!`);
       announce(`Document published as new lesson: ${res.lesson.title}.`, 'polite');
@@ -136,13 +151,48 @@ export function DocumentProcessingPage() {
         title: `Mastery Assessment: ${selectedJob.file_name.replace(/\.[^/.]+$/, "")}`,
         description: `Pedagogical assessment generated from document ${selectedJob.file_name}`,
         passing_score: 70,
-        questions: questions.map((q, idx) => ({
-          id: `doc-q-${idx + 1}`,
-          question_text: q.question || q.question_text || `Question ${idx + 1}`,
-          options: q.options || ["Option A", "Option B", "Option C", "Option D"],
-          correct_answer: [q.correct_answer || (q.options ? q.options[0] : "Option A")],
-          explanation: q.explanation || "Extracted from source document material."
-        }))
+        questions: questions.map((q, idx) => {
+          const rawOptions = Array.isArray(q.options) && q.options.length > 0
+            ? q.options
+            : ["Option A", "Option B", "Option C", "Option D"];
+          const normalizedOptions = rawOptions.map((opt, optIdx) => {
+            if (opt && typeof opt === 'object') {
+              return {
+                id: String(opt.id || opt.value || `opt-${idx + 1}-${optIdx + 1}`),
+                text: String(opt.text ?? opt.label ?? opt.value ?? opt.id ?? `Option ${optIdx + 1}`)
+              };
+            }
+            return {
+              id: `opt-${idx + 1}-${optIdx + 1}`,
+              text: String(opt)
+            };
+          });
+          const rawCorrect = Array.isArray(q.correct_answer)
+            ? q.correct_answer
+            : q.correct_answer !== undefined && q.correct_answer !== null && q.correct_answer !== ''
+              ? [q.correct_answer]
+              : [normalizedOptions[0].id];
+          const mappedCorrect = rawCorrect.map((ans) => {
+            if (typeof ans === 'number' && normalizedOptions[ans]) {
+              return normalizedOptions[ans].id;
+            }
+            const ansStr = String(ans).trim();
+            if (/^\d+$/.test(ansStr) && normalizedOptions[Number(ansStr)]) {
+              return normalizedOptions[Number(ansStr)].id;
+            }
+            const byId = normalizedOptions.find((o) => o.id === ansStr);
+            if (byId) return byId.id;
+            const byText = normalizedOptions.find((o) => o.text.trim().toLowerCase() === ansStr.toLowerCase());
+            return byText ? byText.id : normalizedOptions[0].id;
+          });
+          return {
+            id: q.id || `doc-q-${idx + 1}`,
+            question_text: q.question || q.question_text || `Question ${idx + 1}`,
+            options: normalizedOptions,
+            correct_answer: [...new Set(mappedCorrect)],
+            explanation: q.explanation || "Extracted from source document material."
+          };
+        })
       };
       await api.createQuiz(payload);
       setDocQuizPushed(true);
@@ -297,7 +347,13 @@ export function DocumentProcessingPage() {
               <button
                 type="button"
                 onClick={() => {
-                  downloadDocumentFile(selectedJob, (msg) => toast.info(msg));
+                  downloadDocumentFile(
+                    {
+                      ...selectedJob,
+                      extracted_markdown: editedMarkdown || selectedJob.extracted_markdown
+                    },
+                    (msg) => toast.info(msg)
+                  );
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 text-2xs font-semibold transition-colors cursor-pointer"
                 title="Save / Print document as PDF"
@@ -369,7 +425,7 @@ export function DocumentProcessingPage() {
               <div className="text-2xs text-slate-400 uppercase font-mono font-bold">
                 Live Formatted Preview (Accessible Multi-Sensory Renderer):
               </div>
-              <div className="p-5 max-h-[45vh] overflow-y-auto rounded-xl bg-slate-950 border border-slate-800">
+              <div className="print-document-target p-5 max-h-[45vh] overflow-y-auto rounded-xl bg-slate-950 border border-slate-800">
                 <StructuredContentRenderer rawContent={stripMarkdownHashes(editedMarkdown)} />
               </div>
             </div>

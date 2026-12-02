@@ -1,15 +1,21 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Play, Pause, Square, Volume2, RotateCcw, FileText, Loader2, Sparkles, Info } from 'lucide-react';
 import { Button, IconButton } from './Button';
 import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOrientationContext';
 import { api } from '../../services/api';
 
+function resolveWebSpeechLang(language) {
+  if (language === 'kn') return 'kn-IN';
+  if (language === 'hi') return 'hi-IN';
+  return 'en-US';
+}
+
 export function AudioPlayer({
   audioUrl,
   transcript,
-  title = "Audio Narrative",
-  voiceName = "Neural Audio",
-  language = "en",
+  title = 'Audio Narrative',
+  voiceName = 'Neural Audio',
+  language = 'en',
   voiceId = null
 }) {
   const [isPlaying, setIsPlaying] = useState(false);
@@ -22,160 +28,198 @@ export function AudioPlayer({
 
   const audioRef = useRef(null);
   const utteranceRef = useRef(null);
+  const abortControllerRef = useRef(null);
+  const playSeqRef = useRef(0);
+  const playPauseRef = useRef(null);
   const { announce, stopCurrentAudio } = useAuditoryOrientation();
 
-  // Reset audio state when transcript or language or voiceId changes
+  const stopPlayback = useCallback(() => {
+    playSeqRef.current++;
+    if (abortControllerRef.current) {
+      try {
+        abortControllerRef.current.abort();
+      } catch {}
+      abortControllerRef.current = null;
+    }
+    if (audioRef.current) {
+      try {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      } catch {}
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+    }
+    setIsPlaying(false);
+    setIsLoading(false);
+  }, []);
+
   useEffect(() => {
     stopPlayback();
     setActiveAudioUrl(audioUrl || null);
     setCurrentVoiceName(voiceName);
     setInfoMessage(null);
-  }, [transcript, language, voiceId, audioUrl]);
+  }, [transcript, language, voiceId, audioUrl, voiceName, stopPlayback]);
 
-  // Adjust playback speed on audio element
+  useEffect(() => {
+    return () => {
+      stopPlayback();
+    };
+  }, [stopPlayback]);
+
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.playbackRate = rate;
     }
   }, [rate]);
 
-  // Global keyboard shortcut listener for Alt+P
-  useEffect(() => {
-    const handleToggleAudio = () => {
-      handlePlayPause();
-    };
-    window.addEventListener('accessed:toggle-audio', handleToggleAudio);
-    return () => window.removeEventListener('accessed:toggle-audio', handleToggleAudio);
-  });
-
-  const handlePlayPause = () => {
-    if (isPlaying) {
-      stopPlayback();
-      announce("Audio playback paused.", "polite");
-    } else {
-      startPlayback();
-    }
-  };
-
-  const startPlayback = async () => {
-    // Silence any active navigation speech immediately
-    stopCurrentAudio();
-
-    // 1. If we already have a generated or provided audio URL
-    if (activeAudioUrl && audioRef.current) {
-      try {
-        await audioRef.current.play();
-        setIsPlaying(true);
-        announce("Audio playback started.", "polite", false);
-        return;
-      } catch (e) {
-        console.warn("Direct audio playback failed:", e);
-      }
-    }
-
-    // 2. Fetch neural synthesis from backend
-    if (transcript) {
-      setIsLoading(true);
-      setInfoMessage(null);
-      announce("Generating neural speech narration...", "polite", false);
-      try {
-        const res = await api.synthesizeTTS(transcript, language, voiceId);
-        if (res && res.audio_url) {
-          const apiBase = import.meta.env.VITE_API_BASE_URL || 'https://edulearn-backend-n787.onrender.com';
-          const resolvedUrl = res.audio_url.startsWith('http')
-            ? res.audio_url
-            : `${apiBase}${res.audio_url}`;
-
-          setActiveAudioUrl(resolvedUrl);
-          setCurrentVoiceName(res.voice_name || (language === 'kn' ? 'Microsoft Neural (Sapna - Kannada)' : 'Microsoft Neural (Prabhat - Indian English)'));
-          setIsLoading(false);
-          setIsPlaying(true);
-
-          setTimeout(() => {
-            if (audioRef.current) {
-              audioRef.current.src = resolvedUrl;
-              audioRef.current.playbackRate = rate;
-              audioRef.current.play().catch(playErr => {
-                console.error("Audio playback failed on new source:", playErr);
-                fallbackToWebSpeech();
-              });
-            }
-          }, 80);
-          return;
-        } else if (res && res.use_browser_fallback) {
-          setCurrentVoiceName(res.voice_name || "Browser Web Speech Fallback");
-          if (res.error_detail) {
-            setInfoMessage(res.error_detail);
-          }
-          fallbackToWebSpeech();
-        } else {
-          fallbackToWebSpeech();
-        }
-      } catch (err) {
-        console.warn("TTS synthesis error:", err);
-        setInfoMessage("Backend audio server reachable? Using Web Speech engine.");
-        fallbackToWebSpeech();
-      } finally {
-        setIsLoading(false);
-      }
-    }
-  };
-
-  const fallbackToWebSpeech = () => {
+  const fallbackToWebSpeech = useCallback((seqToken) => {
+    if (seqToken !== undefined && seqToken !== playSeqRef.current) return;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window && transcript) {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(transcript);
       utterance.rate = rate;
-      utterance.lang = language === 'kn' ? 'kn-IN' : 'en-US';
+      utterance.lang = resolveWebSpeechLang(language);
       utterance.onend = () => {
         setIsPlaying(false);
-        announce("Audio playback completed.", "polite");
+        announce('Audio playback completed.', 'polite');
       };
-      utterance.onerror = (e) => {
+      utterance.onerror = () => {
         setIsPlaying(false);
-        console.warn("SpeechSynthesis error:", e);
       };
       utteranceRef.current = utterance;
       window.speechSynthesis.speak(utterance);
       setIsPlaying(true);
-      announce("Playing through device speech synthesizer.", "polite", false);
+      announce('Playing through device speech synthesizer.', 'polite', false);
     } else {
       setIsPlaying(false);
-      announce("Speech synthesis unavailable.", "assertive");
+      announce('Speech synthesis unavailable.', 'assertive');
     }
-  };
+  }, [transcript, rate, language, announce]);
 
-  const stopPlayback = () => {
-    if (audioRef.current) {
-      audioRef.current.pause();
+  const startPlayback = useCallback(async () => {
+    stopCurrentAudio();
+    const mySeq = ++playSeqRef.current;
+
+    if (activeAudioUrl && audioRef.current) {
+      try {
+        audioRef.current.playbackRate = rate;
+        await audioRef.current.play();
+        if (mySeq !== playSeqRef.current) return;
+        setIsPlaying(true);
+        announce('Audio playback started.', 'polite', false);
+        return;
+      } catch {
+        if (mySeq !== playSeqRef.current) return;
+      }
     }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+
+    if (!transcript) return;
+
+    setIsLoading(true);
+    setInfoMessage(null);
+    announce('Generating neural speech narration...', 'polite', false);
+
+    if (abortControllerRef.current) {
+      try {
+        abortControllerRef.current.abort();
+      } catch {}
     }
-    setIsPlaying(false);
-    setIsLoading(false);
-  };
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    try {
+      const res = await api.synthesizeTTS(transcript, language, voiceId, {
+        signal: controller.signal,
+        speed: rate
+      });
+
+      if (mySeq !== playSeqRef.current) return;
+
+      if (res && res.audio_url && !res.use_browser_fallback) {
+        setActiveAudioUrl(res.audio_url);
+        setCurrentVoiceName(
+          res.voice_name ||
+            (language === 'kn'
+              ? 'Microsoft Neural (Sapna - Kannada)'
+              : language === 'hi'
+                ? 'Microsoft Neural (Swara - Hindi)'
+                : 'Microsoft Neural (Prabhat - Indian English)')
+        );
+        setIsLoading(false);
+        setIsPlaying(true);
+
+        if (audioRef.current) {
+          audioRef.current.src = res.audio_url;
+          audioRef.current.playbackRate = rate;
+          audioRef.current.play().catch(() => {
+            if (mySeq === playSeqRef.current) {
+              setIsPlaying(false);
+              fallbackToWebSpeech(mySeq);
+            }
+          });
+        }
+        return;
+      }
+
+      setCurrentVoiceName(res?.voice_name || 'Browser Web Speech Fallback');
+      if (res?.error_detail) setInfoMessage(res.error_detail);
+      fallbackToWebSpeech(mySeq);
+    } catch (err) {
+      if (mySeq !== playSeqRef.current || err?.name === 'AbortError') return;
+      setInfoMessage('Backend audio unreachable; using device Web Speech engine.');
+      fallbackToWebSpeech(mySeq);
+    } finally {
+      if (mySeq === playSeqRef.current) {
+        setIsLoading(false);
+      }
+    }
+  }, [stopCurrentAudio, activeAudioUrl, rate, transcript, language, voiceId, announce, fallbackToWebSpeech]);
+
+  const handlePlayPause = useCallback(() => {
+    if (isPlaying) {
+      stopPlayback();
+      announce('Audio playback paused.', 'polite');
+    } else {
+      startPlayback();
+    }
+  }, [isPlaying, stopPlayback, startPlayback, announce]);
+
+  useEffect(() => {
+    playPauseRef.current = handlePlayPause;
+  }, [handlePlayPause]);
+
+  useEffect(() => {
+    const handleToggleAudio = () => {
+      if (playPauseRef.current) playPauseRef.current();
+    };
+    window.addEventListener('accessed:toggle-audio', handleToggleAudio);
+    return () => window.removeEventListener('accessed:toggle-audio', handleToggleAudio);
+  }, []);
 
   const cycleRate = () => {
     const rates = [0.85, 1.0, 1.25, 1.5];
     const nextIdx = (rates.indexOf(rate) + 1) % rates.length;
     const nextRate = rates[nextIdx];
     setRate(nextRate);
-    announce(`Speech speed set to ${nextRate}x`, "polite");
+    announce(`Speech speed set to ${nextRate}x`, 'polite');
   };
 
   return (
     <div className="bg-slate-900 border border-slate-700/80 rounded-xl p-4 shadow-lg space-y-3">
-      {/* Hidden native audio element */}
       <audio
         ref={audioRef}
         src={activeAudioUrl || undefined}
         onEnded={() => {
           setIsPlaying(false);
-          announce("Audio playback completed.", "polite");
+          announce('Audio playback completed.', 'polite');
         }}
-        onError={(e) => {
-          console.warn("Audio element error:", e);
+        onError={() => {
+          setIsPlaying(false);
+          setIsLoading(false);
+          fallbackToWebSpeech(playSeqRef.current);
         }}
         className="hidden"
       />
@@ -200,79 +244,88 @@ export function AudioPlayer({
           </div>
         </div>
 
-        {/* Animated Waveform Bars */}
-        {isPlaying && (
-          <div className="flex items-center gap-1 h-6 px-3 py-1 bg-indigo-950/40 rounded-full border border-indigo-800/30" aria-hidden="true">
-            <span className="w-1 bg-indigo-400 rounded-full animate-wave-bar-1 h-3" />
-            <span className="w-1 bg-indigo-400 rounded-full animate-wave-bar-2 h-5" />
-            <span className="w-1 bg-indigo-400 rounded-full animate-wave-bar-3 h-2" />
-            <span className="w-1 bg-indigo-400 rounded-full animate-wave-bar-4 h-4" />
-            <span className="w-1 bg-indigo-400 rounded-full animate-wave-bar-5 h-3" />
-          </div>
-        )}
-
         <div className="flex items-center gap-2">
           <Button
+            variant={isPlaying ? 'secondary' : 'primary'}
             size="sm"
-            variant={isPlaying ? "outline" : "primary"}
             onClick={handlePlayPause}
-            disabled={isLoading}
-            ariaLabel={isPlaying ? "Pause audio narration" : "Play audio narration"}
-            icon={isLoading ? Loader2 : (isPlaying ? Pause : Play)}
-            className={isLoading ? "animate-pulse" : ""}
+            disabled={isLoading || !transcript}
+            ariaLabel={isPlaying ? `Pause audio: ${title}` : `Play audio: ${title}`}
           >
-            {isLoading ? "Synthesizing..." : (isPlaying ? "Pause" : "Listen")}
-          </Button>
-
-          {isPlaying && (
-            <IconButton
-              icon={Square}
-              label="Stop playback"
-              onClick={() => {
-                stopPlayback();
-                announce("Audio playback stopped.", "polite");
-              }}
-              size="sm"
-            />
-          )}
-
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={cycleRate}
-            ariaLabel={`Playback speed: ${rate}x. Click to change.`}
-          >
-            {rate}x
+            {isLoading ? (
+              <Loader2 className="w-4 h-4 animate-spin mr-1.5" />
+            ) : isPlaying ? (
+              <Pause className="w-4 h-4 mr-1.5" />
+            ) : (
+              <Play className="w-4 h-4 mr-1.5 fill-current" />
+            )}
+            {isLoading ? 'Preparing...' : isPlaying ? 'Pause' : 'Play'}
           </Button>
 
           <IconButton
+            icon={Square}
+            label="Stop audio playback"
+            onClick={stopPlayback}
+            size="sm"
+          />
+
+          <button
+            type="button"
+            onClick={cycleRate}
+            aria-label={`Cycle playback speed, currently ${rate}x`}
+            className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-mono font-bold text-slate-200 transition-colors cursor-pointer"
+          >
+            {rate}x
+          </button>
+
+          <IconButton
             icon={FileText}
-            label={showTranscript ? "Hide transcript" : "Show transcript"}
-            active={showTranscript}
+            label={showTranscript ? 'Hide audio transcript' : 'Show audio transcript'}
             onClick={() => setShowTranscript(!showTranscript)}
+            active={showTranscript}
+            size="sm"
+          />
+
+          <IconButton
+            icon={RotateCcw}
+            label="Reset playback"
+            onClick={() => {
+              stopPlayback();
+              setActiveAudioUrl(null);
+            }}
             size="sm"
           />
         </div>
       </div>
 
-      {/* Notice / Fallback Message if any */}
+      {isPlaying && (
+        <div className="flex items-center justify-center gap-1.5 h-8 px-4 bg-slate-950/60 rounded-lg border border-slate-800/80" aria-hidden="true">
+          <div className="w-1.5 bg-indigo-500 rounded-full animate-wave-bar-1" />
+          <div className="w-1.5 bg-indigo-400 rounded-full animate-wave-bar-2" />
+          <div className="w-1.5 bg-emerald-400 rounded-full animate-wave-bar-3" />
+          <div className="w-1.5 bg-indigo-400 rounded-full animate-wave-bar-4" />
+          <div className="w-1.5 bg-indigo-500 rounded-full animate-wave-bar-5" />
+          <span className="text-[11px] font-mono text-indigo-300 ml-3 tracking-wider uppercase font-semibold">
+            Playing Neural Audio ({rate}x)
+          </span>
+        </div>
+      )}
+
       {infoMessage && (
-        <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-950/40 border border-amber-800/40 text-[11px] text-amber-300">
+        <div className="flex items-center gap-2 text-xs text-sky-300 bg-sky-950/30 border border-sky-800/40 rounded-lg px-3 py-1.5">
           <Info className="w-3.5 h-3.5 shrink-0" />
           <span>{infoMessage}</span>
         </div>
       )}
 
-      {/* Accessible Synchronized Transcript */}
       {showTranscript && transcript && (
-        <div className="mt-2 pt-2 border-t border-slate-800 text-xs text-slate-300 bg-slate-950/60 p-3 rounded-lg border border-slate-800/80 leading-relaxed max-h-36 overflow-y-auto">
-          <div className="text-2xs uppercase tracking-wider text-slate-400 font-semibold mb-1">
-            Accessible Equivalent Transcript
+        <div className="p-3 bg-slate-950 border border-slate-800/80 rounded-lg text-xs text-slate-300 leading-relaxed max-h-36 overflow-y-auto font-sans">
+          <div className="text-[10px] uppercase font-mono font-bold text-slate-400 mb-1">
+            Accessible Transcript ({language.toUpperCase()})
           </div>
-          <p className="leading-normal">{transcript}</p>
+          {transcript}
         </div>
       )}
     </div>
   );
 }
-

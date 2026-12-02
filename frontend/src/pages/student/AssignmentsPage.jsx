@@ -243,11 +243,11 @@ export function AssignmentsPage() {
               <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line">{asg.instructions}</p>
 
               {/* Student's Own Submission if submitted */}
-              {asg.submission && (
+              {(asg.submission_content || asg.submission) && (
                 <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5 text-xs">
                   <span className="text-3xs uppercase font-mono font-bold text-slate-400">Your Submitted Response</span>
                   <p className="font-mono text-slate-300 whitespace-pre-wrap text-2xs bg-slate-900/60 p-2.5 rounded border border-slate-850">
-                    {asg.submission}
+                    {asg.submission_content || asg.submission}
                   </p>
                 </div>
               )}
@@ -266,7 +266,14 @@ export function AssignmentsPage() {
               <div className="flex items-center justify-between pt-3 border-t border-slate-800">
                 <span className="text-2xs font-mono text-slate-400">Maximum: {asg.max_score || 100} pts</span>
                 {asg.status === 'ASSIGNED' ? (
-                  <Button variant="primary" size="sm" onClick={() => setSelectedAsg(asg)}>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      setSelectedAsg(asg);
+                      setSubmissionText(asg.submission_content || asg.submission || '');
+                    }}
+                  >
                     Submit Solution
                   </Button>
                 ) : asg.status === 'GRADED' ? (
@@ -287,7 +294,10 @@ export function AssignmentsPage() {
       {/* Submission Modal Dialog */}
       <Modal
         isOpen={!!selectedAsg}
-        onClose={() => setSelectedAsg(null)}
+        onClose={() => {
+          setSelectedAsg(null);
+          setSubmissionText('');
+        }}
         title={selectedAsg?.title || "Submit Assignment"}
       >
         <form onSubmit={handleSubmit} className="space-y-4 text-xs font-sans">
@@ -308,7 +318,15 @@ export function AssignmentsPage() {
           </div>
 
           <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" size="sm" type="button" onClick={() => setSelectedAsg(null)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              type="button"
+              onClick={() => {
+                setSelectedAsg(null);
+                setSubmissionText('');
+              }}
+            >
               Cancel
             </Button>
             <Button type="submit" variant="primary" size="sm" loading={submitting} icon={Send}>

@@ -122,9 +122,15 @@ export function SymbolIcon({ name, className = "w-5 h-5", title }) {
   };
 
   const svgElement = glyphs[name] || glyphs.accessibility;
+  const accessibleLabel = title || null;
 
   return (
-    <span role="img" aria-label={title || name} className="inline-flex items-center justify-center shrink-0">
+    <span
+      role={accessibleLabel ? 'img' : undefined}
+      aria-label={accessibleLabel || undefined}
+      aria-hidden={accessibleLabel ? undefined : 'true'}
+      className="inline-flex items-center justify-center shrink-0"
+    >
       {svgElement}
     </span>
   );

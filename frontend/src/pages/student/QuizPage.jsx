@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useParams, Link, useNavigate } from 'react-router-dom';
 import { api } from '../../services/api';
+import { useToast } from '../../components/common/ToastContext';
 import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOrientationContext';
 import { SymbolIcon } from '../../components/ui/SymbolIcon';
 import { Button } from '../../components/ui/Button';
@@ -12,35 +13,50 @@ import {
   ArrowRight,
   Sparkles,
   RotateCcw,
-  BookOpen
+  BookOpen,
+  AlertTriangle
 } from 'lucide-react';
 
 export function QuizPage() {
   const { quizId } = useParams();
+  const navigate = useNavigate();
+  const toast = useToast();
   const { announce, updateOrientation } = useAuditoryOrientation();
 
   const [quiz, setQuiz] = useState(null);
   const [selectedAnswers, setSelectedAnswers] = useState({});
   const [submissionResult, setSubmissionResult] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [mistakeExplanation, setMistakeExplanation] = useState({});
   const [explainingId, setExplainingId] = useState(null);
+  const [addingRevision, setAddingRevision] = useState(false);
 
-  useEffect(() => {
+  const loadQuiz = useCallback(() => {
     const id = quizId || 'f0000000-0000-0000-0000-000000000001';
-    api.getQuiz(id).then(res => {
+    setLoading(true);
+    setError(null);
+    setSubmissionResult(null);
+    setSelectedAnswers({});
+    setMistakeExplanation({});
+    api.getQuiz(id).then((res) => {
       setQuiz(res);
       updateOrientation({
         location: `Quiz: ${res.title}`,
         section: 'Mastery Assessment',
         actions: ['Select options via keyboard', 'Submit answers', 'Receive accessible feedback']
       });
-      announce(`Quiz loaded: ${res.title}. Total questions: ${res.questions.length}.`, 'polite');
-    }).catch(err => {
-      console.error("Failed to load quiz:", err);
+      announce(`Quiz loaded: ${res.title}. Total questions: ${res.questions?.length || 0}.`, 'polite');
+    }).catch((err) => {
+      setError(err?.message || 'Unable to load quiz assessment.');
+      announce('Failed to load quiz assessment.', 'assertive');
     }).finally(() => setLoading(false));
-  }, [quizId]);
+  }, [quizId, updateOrientation, announce]);
+
+  useEffect(() => {
+    loadQuiz();
+  }, [loadQuiz]);
 
   const handleSelectOption = (questionId, optionId) => {
     setSelectedAnswers(prev => ({
@@ -95,11 +111,49 @@ export function QuizPage() {
     }
   };
 
-  if (loading || !quiz) {
+  const handleAddToRevision = async () => {
+    if (!quiz || addingRevision) return;
+    setAddingRevision(true);
+    try {
+      const missed = (submissionResult?.feedback_details || []).filter((f) => !f.is_correct);
+      const summaryTopic = missed.length > 0
+        ? `${quiz.title}: ${missed[0].question_text.slice(0, 90)}`
+        : `Review: ${quiz.title}`;
+      await api.createRevisionItem({
+        course_title: quiz.title,
+        topic: summaryTopic,
+        reason: missed.length > 0
+          ? `Scored ${submissionResult.score}/${submissionResult.total_questions} (${missed.length} question(s) missed).`
+          : `Voluntary revision check saved after quiz score ${submissionResult.percentage}%.`,
+        recommended_action: missed[0]?.explanation || 'Revisit the lesson examples and retake the mastery check.'
+      });
+      toast.success('Added topic to your Revision Plan!');
+    } catch (err) {
+      toast.info(err?.message || 'Opening Revision Hub.');
+    } finally {
+      setAddingRevision(false);
+      navigate('/student/revision');
+    }
+  };
+
+  if (loading) {
     return (
       <div className="max-w-3xl mx-auto py-12 animate-pulse space-y-6">
         <div className="h-8 w-64 bg-slate-800 rounded-lg" />
         <div className="h-64 bg-slate-900 rounded-2xl border border-slate-800" />
+      </div>
+    );
+  }
+
+  if (error || !quiz) {
+    return (
+      <div className="max-w-xl mx-auto py-16 text-center space-y-4">
+        <AlertTriangle className="w-10 h-10 text-amber-400 mx-auto" />
+        <h2 className="text-lg font-bold text-white">Quiz Unavailable</h2>
+        <p className="text-xs text-slate-400">{error || 'Assessment not found.'}</p>
+        <Button variant="primary" size="sm" icon={RotateCcw} onClick={loadQuiz}>
+          Retry Loading Quiz
+        </Button>
       </div>
     );
   }
@@ -152,16 +206,20 @@ export function QuizPage() {
 
             <p className="text-xs text-slate-300 max-w-md mx-auto">
               {submissionResult.is_passed
-                ? "Excellent retention. You have demonstrated rigorous conceptual mastery of memory pointer mechanics."
-                : "You have completed the assessment. Review explanations below or consult the AI Tutor to reinforce your mental model."}
+                ? `Well done. You demonstrated mastery on ${quiz.title}.`
+                : 'You have completed the assessment. Review explanations below or consult the AI Tutor to reinforce your mental model.'}
             </p>
 
             <div className="flex flex-wrap justify-center gap-3 pt-2">
-              <Link to="/student/revision">
-                <Button variant="secondary" size="sm" icon={RotateCcw}>
-                  Add to Revision Plan
-                </Button>
-              </Link>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={RotateCcw}
+                loading={addingRevision}
+                onClick={handleAddToRevision}
+              >
+                Add to Revision Plan
+              </Button>
               <Link to="/student/courses">
                 <Button variant="primary" size="sm" icon={BookOpen}>
                   Continue Curriculum

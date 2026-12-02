@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useId } from 'react';
 
 export function Switch({ checked, onChange, label, description, id, disabled = false }) {
-  const switchId = id || `switch-${label ? label.toLowerCase().replace(/\s+/g, '-') : Math.random().toString(36).substr(2, 9)}`;
+  const generatedId = useId();
+  const switchId = id || `switch-${generatedId}`;
 
   return (
     <div className="flex items-center justify-between gap-4 py-2">
