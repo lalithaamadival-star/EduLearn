@@ -498,6 +498,61 @@ export const api = {
     throw new Error('Lesson not found.');
   },
 
+  async createCourse(payload) {
+    const title = (payload.title || '').trim();
+    const baseSlug = (payload.slug || title)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'course';
+    const body = {
+      title,
+      slug: payload.slug || `${baseSlug}-${Date.now().toString(36).slice(-4)}`,
+      description: (payload.description || '').trim() || 'Accessible multi-modal curriculum.',
+      category: payload.category || 'Computer Science',
+      difficulty_level: payload.difficulty_level || 'Beginner',
+      is_published: payload.is_published !== undefined ? Boolean(payload.is_published) : true,
+      default_module_title: payload.default_module_title || 'Module 1: Core Foundations'
+    };
+
+    const res = await request('/api/courses', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, 'Failed to create course.'));
+    }
+    return await res.json();
+  },
+
+  async updateCourse(courseId, updates) {
+    const res = await request(`/api/courses/${encodeURIComponent(courseId)}`, {
+      method: 'PUT',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(updates)
+    });
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, 'Failed to update course.'));
+    }
+    return await res.json();
+  },
+
+  async createModule(courseId, payload) {
+    const res = await request(`/api/courses/${encodeURIComponent(courseId)}/modules`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({
+        title: (payload.title || '').trim(),
+        description: (payload.description || '').trim(),
+        order_index: payload.order_index ?? null
+      })
+    });
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, 'Failed to create module.'));
+    }
+    return await res.json();
+  },
+
   async createLesson(payload) {
     const createBody = {
       module_id: payload.module_id,

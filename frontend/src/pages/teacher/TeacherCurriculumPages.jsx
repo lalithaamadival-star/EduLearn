@@ -20,12 +20,23 @@ import {
 } from 'lucide-react';
 import { StructuredContentRenderer, cleanSpokenText } from '../../components/common/StructuredContentRenderer';
 import { useToast } from '../../components/common/ToastContext';
+import { Modal } from '../../components/ui/Modal';
 
 export function TeacherCoursesPage() {
   const { user } = useAuth();
+  const toast = useToast();
   const { updateOrientation } = useAuditoryOrientation();
   const [courses, setCourses] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [togglingId, setTogglingId] = useState(null);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState('Computer Science');
+  const [difficultyLevel, setDifficultyLevel] = useState('Beginner');
+  const [initialModule, setInitialModule] = useState('Module 1: Core Foundations');
+  const [publishNow, setPublishNow] = useState(true);
 
   useEffect(() => {
     updateOrientation({
@@ -34,7 +45,45 @@ export function TeacherCoursesPage() {
       actions: ['Create new course', 'Edit course modules', 'Publish or unpublish curriculum']
     });
     api.getCourses(user?.id).then(data => setCourses(data || [])).catch(() => {}).finally(() => setLoading(false));
-  }, [user?.id]);
+  }, [user?.id, updateOrientation]);
+
+  const handleCreateCourse = async (e) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setCreating(true);
+    try {
+      const created = await api.createCourse({
+        title: title.trim(),
+        description: description.trim() || `Accessible curriculum covering ${title.trim()}.`,
+        category,
+        difficulty_level: difficultyLevel,
+        is_published: publishNow,
+        default_module_title: initialModule.trim() || 'Module 1: Core Foundations'
+      });
+      setCourses((prev) => [created, ...prev]);
+      setCreateOpen(false);
+      setTitle('');
+      setDescription('');
+      toast.success(`Course "${created.title}" created${created.is_published ? ' and published' : ''}!`);
+    } catch (err) {
+      toast.error(err?.message || 'Failed to create course.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleTogglePublish = async (course) => {
+    setTogglingId(course.id);
+    try {
+      const updated = await api.updateCourse(course.id, { is_published: !course.is_published });
+      setCourses((prev) => prev.map((c) => (String(c.id) === String(course.id) ? { ...c, ...updated } : c)));
+      toast.success(updated.is_published ? `Published "${course.title}" to students!` : `Moved "${course.title}" to Draft.`);
+    } catch (err) {
+      toast.error(err?.message || 'Failed to update course status.');
+    } finally {
+      setTogglingId(null);
+    }
+  };
 
   if (loading) {
     return <div className="p-12 animate-pulse text-xs text-slate-400">Loading course curriculum...</div>;
@@ -49,15 +98,20 @@ export function TeacherCoursesPage() {
           </span>
           <h1 className="text-3xl font-extrabold text-white">Course Management</h1>
           <p className="text-xs text-slate-400">
-            Publish courses, manage modules, and organize accessible learning paths.
+            Create courses, publish curriculum modules, and organize accessible learning paths.
           </p>
         </div>
 
-        <Link to="/teacher/lessons/new">
-          <Button variant="accent" size="sm" icon={Plus}>
-            Author New Lesson
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="primary" size="sm" icon={Plus} onClick={() => setCreateOpen(true)}>
+            New Course
           </Button>
-        </Link>
+          <Link to="/teacher/lessons/new">
+            <Button variant="accent" size="sm" icon={Plus}>
+              Author New Lesson
+            </Button>
+          </Link>
+        </div>
       </div>
 
       {courses.length === 0 ? (
@@ -65,14 +119,12 @@ export function TeacherCoursesPage() {
           <BookOpen className="w-8 h-8 text-slate-500 mx-auto" />
           <h3 className="text-base font-bold text-slate-200">No Courses Authored Yet</h3>
           <p className="text-xs text-slate-400 max-w-sm mx-auto">
-            You have not authored any curriculum yet. Create your first course or author a lesson to get started.
+            Create your first course (it automatically sets up Module 1) to begin authoring and publishing lessons.
           </p>
-          <div className="pt-2">
-            <Link to="/teacher/lessons/new">
-              <Button variant="accent" size="sm" icon={Plus}>
-                Author Your First Lesson
-              </Button>
-            </Link>
+          <div className="pt-2 flex items-center justify-center gap-3">
+            <Button variant="accent" size="sm" icon={Plus} onClick={() => setCreateOpen(true)}>
+              Create Your First Course
+            </Button>
           </div>
         </div>
       ) : (
@@ -87,11 +139,18 @@ export function TeacherCoursesPage() {
               </div>
               <h2 className="text-xl font-bold text-white">{course.title}</h2>
               <p className="text-xs text-slate-300 leading-relaxed">{course.description}</p>
-              <div className="pt-4 border-t border-slate-800 flex items-center justify-between">
-                <span className="text-2xs font-mono text-slate-400">Accessible Multi-Modal Curriculum</span>
+              <div className="pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <Button
+                  variant={course.is_published ? 'outline' : 'accent'}
+                  size="sm"
+                  loading={togglingId === course.id}
+                  onClick={() => handleTogglePublish(course)}
+                >
+                  {course.is_published ? 'Unpublish' : 'Publish Course'}
+                </Button>
                 <Link to={`/teacher/courses/${course.slug}`}>
                   <Button variant="secondary" size="sm" icon={ArrowRight}>
-                    View Syllabus & Quizzes
+                    View Syllabus &amp; Quizzes
                   </Button>
                 </Link>
               </div>
@@ -99,6 +158,102 @@ export function TeacherCoursesPage() {
           ))}
         </div>
       )}
+
+      <Modal isOpen={createOpen} onClose={() => setCreateOpen(false)} title="Create New Course">
+        <form onSubmit={handleCreateCourse} className="space-y-4 text-xs">
+          <div className="space-y-1.5">
+            <label htmlFor="tc-course-title" className="block font-bold text-slate-200">
+              Course Title *
+            </label>
+            <input
+              id="tc-course-title"
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g. Retrieval-Augmented Generation & Applied AI"
+              className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label htmlFor="tc-course-cat" className="block font-bold text-slate-200">
+                Category
+              </label>
+              <input
+                id="tc-course-cat"
+                type="text"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="tc-course-diff" className="block font-bold text-slate-200">
+                Difficulty
+              </label>
+              <select
+                id="tc-course-diff"
+                value={difficultyLevel}
+                onChange={(e) => setDifficultyLevel(e.target.value)}
+                className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+              >
+                <option value="Beginner">Beginner</option>
+                <option value="Intermediate">Intermediate</option>
+                <option value="Advanced">Advanced</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="tc-course-mod" className="block font-bold text-slate-200">
+              Initial Module Title
+            </label>
+            <input
+              id="tc-course-mod"
+              type="text"
+              value={initialModule}
+              onChange={(e) => setInitialModule(e.target.value)}
+              className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="tc-course-desc" className="block font-bold text-slate-200">
+              Description
+            </label>
+            <textarea
+              id="tc-course-desc"
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Outline core course concepts..."
+              className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={publishNow}
+              onChange={(e) => setPublishNow(e.target.checked)}
+              className="rounded border-slate-700 bg-slate-950 text-amber-500"
+            />
+            <span>Publish immediately to student catalog</span>
+          </label>
+
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
+            <Button variant="ghost" size="sm" type="button" onClick={() => setCreateOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="accent" size="sm" type="submit" loading={creating} icon={Plus}>
+              Create Course
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

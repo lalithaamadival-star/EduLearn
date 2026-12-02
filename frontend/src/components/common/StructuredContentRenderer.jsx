@@ -115,7 +115,8 @@ export function CodeBlock({ code, language = 'python', isCompact = false }) {
 function renderInlineFormatting(text) {
   if (!text) return null;
 
-  const codeParts = text.split(/(`[^`]+`)/g);
+  const cleanHtml = String(text).replace(/<br\s*\/?>/gi, ' • ').replace(/<\/?(?:p|div|span|b|strong|i|em)>/gi, '');
+  const codeParts = cleanHtml.split(/(`[^`]+`)/g);
   return codeParts.map((part, cIdx) => {
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
       return (

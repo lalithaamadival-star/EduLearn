@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Depends, status
 from typing import Dict, Any, Optional
-from app.models.schemas import CourseCreate, CourseUpdate
+from app.models.schemas import CourseCreate, CourseUpdate, ModuleCreate
 from app.repositories.store import data_store
 from app.core.security import get_current_user, require_role
 
@@ -108,13 +108,59 @@ async def create_course(req: CourseCreate, user: Dict[str, Any] = Depends(requir
         "description": req.description,
         "category": req.category,
         "difficulty_level": req.difficulty_level,
-        "is_published": False,
+        "is_published": bool(req.is_published),
         "enrollment_count": 0,
         "completion_rate": 0,
         "created_at": now_iso,
         "updated_at": now_iso,
     }
-    return data_store.save_course(new_course)
+    saved_course = data_store.save_course(new_course)
+
+    modules_created = []
+    mod_title = (req.default_module_title or "").strip()
+    if mod_title:
+        default_mod = data_store.save_module({
+            "id": str(uuid.uuid4()),
+            "course_id": new_id,
+            "title": mod_title,
+            "description": f"Introductory module for {req.title.strip()}",
+            "order_index": 1,
+            "created_at": now_iso,
+        })
+        modules_created.append(default_mod)
+
+    result = dict(saved_course)
+    result["modules"] = modules_created
+    return result
+
+
+@router.post("/{course_id}/modules")
+async def create_course_module(
+    course_id: str,
+    req: ModuleCreate,
+    user: Dict[str, Any] = Depends(require_role("TEACHER")),
+):
+    data_store.sync_courses_and_lessons()
+    course = data_store.courses.get(course_id)
+    if not course:
+        raise HTTPException(status_code=404, detail="Course not found")
+
+    role = (user.get("role") or "").strip().upper()
+    if role != "ADMIN" and str(course.get("teacher_id")) != str(user["id"]):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not own this course.")
+
+    existing = [m for m in data_store.modules.values() if str(m.get("course_id")) == str(course_id)]
+    next_order = req.order_index if req.order_index is not None else (len(existing) + 1)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    saved_mod = data_store.save_module({
+        "id": str(uuid.uuid4()),
+        "course_id": str(course_id),
+        "title": req.title.strip(),
+        "description": (req.description or "").strip(),
+        "order_index": next_order,
+        "created_at": now_iso,
+    })
+    return saved_mod
 
 
 @router.put("/{course_id}")

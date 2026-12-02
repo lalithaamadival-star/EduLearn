@@ -135,12 +135,12 @@ async def teacher_assist(
         f"Generate high-quality, inclusive pedagogical draft material for task type '{task_type}', "
         f"audience level '{grade_level}', and language code '{language}'.\n"
         "Strict Structural Requirements:\n"
-        "1. Structure drafts with clean markdown headings (e.g. '### 1. Pedagogical Objective', '### 2. Core Mental Model & Analogy', '### 3. Concrete Example').\n"
-        "2. Include bulleted lists with bold prefix keywords for scannability.\n"
+        "1. Structure drafts with clean markdown headings (e.g. '## 1. Learning Objective', '## 2. Core Mental Model & Analogy', '## 3. Concrete Example').\n"
+        "2. Use concise bulleted lists with clear bold labels for scannability.\n"
         "3. Provide code examples in fenced blocks with language tags (```python ... ```) where applicable.\n"
         "4. Include explicit accessibility adaptations for blind, low-vision, or neurodivergent students.\n"
-        "5. Conclude with a '### 💡 Key Takeaway & Assessment Suggestion' card.\n"
-        "6. Ensure the draft is polished and ready for educator review."
+        "5. Never use raw HTML tags such as <br>, <b>, or <div>, and keep comparison sections as clean bulleted items rather than multi-line HTML inside tables.\n"
+        "6. Conclude with a concise Key Takeaway callout block (> **Key Takeaway:** ...)."
     )
     messages = [{"role": "user", "content": req.prompt}]
     if req.lesson_content:

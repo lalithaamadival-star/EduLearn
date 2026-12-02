@@ -131,6 +131,14 @@ class CourseCreate(BaseModel):
     description: str
     category: str = "Computer Science"
     difficulty_level: str = "Beginner"
+    is_published: bool = False
+    default_module_title: Optional[str] = "Module 1: Core Foundations"
+
+
+class ModuleCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = ""
+    order_index: Optional[int] = None
 
 class CourseUpdate(BaseModel):
     title: Optional[str] = None
