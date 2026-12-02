@@ -11,9 +11,11 @@ backend/app/**/__pycache__/
 *$py.class
 *.pytest_cache/
 
-# Audio and temporary cache
+# Audio, uploaded files, and temporary cache
 backend/cache/
 backend/app/audio_cache/
+backend/uploads/
+backend/storage/
 *.mp3
 
 # Node & Frontend dependencies
