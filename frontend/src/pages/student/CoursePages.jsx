@@ -197,9 +197,14 @@ export function CourseDetailPage() {
   const [error, setError] = useState(null);
 
   const fetchDetail = () => {
+    if (!courseSlug) {
+      setError('No course selected.');
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
-    const slug = courseSlug || 'python-fundamentals';
+    const slug = courseSlug;
     Promise.all([
       api.getCourse(slug),
       api.listQuizzes().catch(() => [])

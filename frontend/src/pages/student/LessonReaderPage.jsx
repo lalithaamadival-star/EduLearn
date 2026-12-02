@@ -76,8 +76,13 @@ export function LessonReaderPage() {
   };
 
   const loadLesson = useCallback(() => {
-    const activeSlug = lessonSlug || 'variables-and-memory';
-    const activeCourseSlug = courseSlug || 'python-fundamentals';
+    if (!lessonSlug || !courseSlug) {
+      setError('No lesson selected.');
+      setLoading(false);
+      return;
+    }
+    const activeSlug = lessonSlug;
+    const activeCourseSlug = courseSlug;
 
     setLoading(true);
     setError(null);
@@ -426,7 +431,7 @@ export function LessonReaderPage() {
               Course Syllabus
             </span>
             <h2 className="text-sm font-bold text-slate-100 truncate mt-0.5">
-              {course?.title || "Python Fundamentals"}
+              {course?.title || "Course Syllabus"}
             </h2>
           </div>
 
@@ -438,7 +443,7 @@ export function LessonReaderPage() {
                 </div>
                 <div className="space-y-1 pt-1">
                   {mod.lessons?.map(les => {
-                    const isCurrent = les.slug === (lessonSlug || 'variables-and-memory');
+                    const isCurrent = les.slug === lessonSlug;
                     return (
                       <Link
                         key={les.id}

@@ -54,7 +54,7 @@ export function AuthProvider({ children }) {
 
   // Verify persisted session token once on mount against live backend if reachable
   useEffect(() => {
-    if (!token || import.meta.env.VITE_DEMO_MODE === 'true') return;
+    if (!token) return;
     let active = true;
     api.getMe().then((res) => {
       if (!active || !res) return;

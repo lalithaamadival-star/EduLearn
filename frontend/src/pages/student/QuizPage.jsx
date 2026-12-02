@@ -34,7 +34,12 @@ export function QuizPage() {
   const [addingRevision, setAddingRevision] = useState(false);
 
   const loadQuiz = useCallback(() => {
-    const id = quizId || 'f0000000-0000-0000-0000-000000000001';
+    if (!quizId) {
+      setError('No quiz selected.');
+      setLoading(false);
+      return;
+    }
+    const id = quizId;
     setLoading(true);
     setError(null);
     setSubmissionResult(null);
