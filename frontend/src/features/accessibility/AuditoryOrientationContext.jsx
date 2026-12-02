@@ -85,12 +85,9 @@ export function AuditoryOrientationProvider({ children }) {
     }
   }, [preferences.speech_rate, preferences.selected_language]);
 
-  const speakVoiceAnnouncement = useCallback(async (text, { force = false, onDone = null } = {}) => {
-    if (!force && !preferences.auditory_orientation) {
-      if (onDone) onDone();
-      return;
-    }
-    if (!text || !text.trim()) {
+  const playNeuralOrFallback = useCallback(async (rawText, { onDone = null } = {}) => {
+    const cleanText = (rawText || '').trim();
+    if (!cleanText) {
       if (onDone) onDone();
       return;
     }
@@ -100,8 +97,14 @@ export function AuditoryOrientationProvider({ children }) {
 
     const lang = preferences.selected_language || 'en';
     const rate = preferences.speech_rate || 1.0;
-    const cleanText = text.trim();
-    const cacheKey = `${cleanText}_${lang}_${rate}`;
+    // Cap request payload under backend 5000-char TTS limit while preserving sentence boundary
+    let ttsText = cleanText;
+    if (ttsText.length > 4500) {
+      const slice = ttsText.slice(0, 4500);
+      const cut = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('? '), slice.lastIndexOf('! '));
+      ttsText = cut > 2000 ? slice.slice(0, cut + 1) : slice;
+    }
+    const cacheKey = `${ttsText}_${lang}_${rate}`;
 
     if (audioCacheRef.current.has(cacheKey)) {
       const cachedUrl = audioCacheRef.current.get(cacheKey);
@@ -116,7 +119,7 @@ export function AuditoryOrientationProvider({ children }) {
         };
         audio.onerror = () => {
           if (activeAudioRef.current === audio) activeAudioRef.current = null;
-          speakWithBrowserFallback(cleanText, mySeq, onDone);
+          speakWithBrowserFallback(ttsText, mySeq, onDone);
         };
         await audio.play();
         return;
@@ -129,7 +132,7 @@ export function AuditoryOrientationProvider({ children }) {
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
-      const res = await api.synthesizeTTS(cleanText, lang, null, {
+      const res = await api.synthesizeTTS(ttsText, lang, null, {
         signal: controller.signal,
         speed: rate
       });
@@ -147,24 +150,30 @@ export function AuditoryOrientationProvider({ children }) {
         };
         audio.onerror = () => {
           if (activeAudioRef.current === audio) activeAudioRef.current = null;
-          speakWithBrowserFallback(cleanText, mySeq, onDone);
+          speakWithBrowserFallback(ttsText, mySeq, onDone);
         };
         await audio.play();
       } else {
-        speakWithBrowserFallback(cleanText, mySeq, onDone);
+        speakWithBrowserFallback(ttsText, mySeq, onDone);
       }
     } catch (err) {
       if (mySeq !== currentSeqRef.current || err?.name === 'AbortError') return;
-      speakWithBrowserFallback(cleanText, mySeq, onDone);
+      speakWithBrowserFallback(ttsText, mySeq, onDone);
     }
-  }, [preferences.auditory_orientation, preferences.speech_rate, preferences.selected_language, stopCurrentAudio, speakWithBrowserFallback]);
+  }, [preferences.speech_rate, preferences.selected_language, stopCurrentAudio, speakWithBrowserFallback]);
+
+  const speakVoiceAnnouncement = useCallback(async (text, { force = false, onDone = null } = {}) => {
+    if (!force && !preferences.auditory_orientation) {
+      if (onDone) onDone();
+      return;
+    }
+    await playNeuralOrFallback(text, { onDone });
+  }, [preferences.auditory_orientation, playNeuralOrFallback]);
 
   const speakDocumentText = useCallback((text, onDone = null) => {
     if (!text || !text.trim()) return;
-    stopCurrentAudio();
-    const mySeq = ++currentSeqRef.current;
-    speakWithBrowserFallback(text.trim(), mySeq, onDone);
-  }, [stopCurrentAudio, speakWithBrowserFallback]);
+    playNeuralOrFallback(text, { onDone });
+  }, [playNeuralOrFallback]);
 
   const announce = useCallback((text, priority = 'polite', speakVoice = true, { forceSpeak = false } = {}) => {
     if (!text || text === lastSpokenRef.current) return;

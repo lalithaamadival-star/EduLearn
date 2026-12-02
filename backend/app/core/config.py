@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     EDGE_VOICE_KN: str = "kn-IN-SapnaNeural"
     EDGE_VOICE_HI: str = "hi-IN-SwaraNeural"
 
+    # STT Engine Configuration (Groq Whisper + Gemini Audio fallback)
+    STT_PROVIDER: str = "groq"
+    GROQ_STT_MODEL: str = "whisper-large-v3-turbo"
+
     # Local Cache
     AUDIO_CACHE_DIR: str = "./cache/audio"
     STORAGE_LOCAL_DIR: str = "./storage"

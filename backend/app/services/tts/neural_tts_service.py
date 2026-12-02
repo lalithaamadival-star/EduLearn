@@ -104,6 +104,17 @@ class TTSService:
         clamped_speed = max(0.5, min(2.0, float(speed or 1.0)))
         est_sec = round(max(1.0, (len(text.split()) / (2.5 * clamped_speed))), 1)
 
+        provider = (getattr(settings, "TTS_PROVIDER", "edge_tts") or "edge_tts").strip().lower()
+        if provider == "browser":
+            return {
+                "audio_url": None,
+                "use_browser_fallback": True,
+                "transcript": text,
+                "voice_name": "Browser Web Speech Engine",
+                "voice_id": voice,
+                "duration_estimate_sec": est_sec,
+            }
+
         if os.path.exists(cache_filepath) and os.path.getsize(cache_filepath) > _MIN_AUDIO_BYTES:
             try:
                 os.utime(cache_filepath, None)

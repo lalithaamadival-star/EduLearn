@@ -1,8 +1,9 @@
 import os
 import re
-from typing import Dict, Any
+from typing import Dict, Any, Literal
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 from app.models.schemas import TTSRequest, TTSResponse
 from app.services.tts.neural_tts_service import tts_service
 from app.core.config import settings
@@ -11,6 +12,12 @@ from app.core.security import get_current_user
 _VALID_TTS_FILENAME_RE = re.compile(r"^neural_[0-9a-f]{64}\.mp3$")
 
 router = APIRouter(prefix="/api/tts", tags=["Text-to-Speech Engine"])
+
+
+class TTSPreviewRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=600)
+    language: Literal["en", "kn", "hi"] = "en"
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
 @router.get("/voices")
@@ -61,6 +68,29 @@ async def generate_speech(req: TTSRequest, user: Dict[str, Any] = Depends(get_cu
         text=req.text,
         voice_id=req.voice_id,
         language=req.language or "en",
+        speed=req.speed,
+    )
+
+    return TTSResponse(
+        audio_url=res.get("audio_url"),
+        use_browser_fallback=res.get("use_browser_fallback", False),
+        transcript=res.get("transcript", req.text),
+        voice_name=res.get("voice_name", "Neural Voice"),
+        voice_id=res.get("voice_id"),
+        duration_estimate_sec=res.get("duration_estimate_sec", 5.0),
+        error_detail=res.get("error_detail"),
+    )
+
+
+@router.post("/preview", response_model=TTSResponse)
+async def preview_speech(req: TTSPreviewRequest):
+    """
+    Bounded public Edge TTS preview endpoint for pre-login accessibility demos (EN/KN/HI).
+    """
+    res = await tts_service.synthesize(
+        text=req.text,
+        voice_id=None,
+        language=req.language,
         speed=req.speed,
     )
 

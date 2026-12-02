@@ -66,8 +66,8 @@ function resolveTimeoutMs(endpoint, explicitMs) {
   ) {
     return 45000;
   }
-  if (endpoint.startsWith('/api/tts')) {
-    return 15000;
+  if (endpoint.startsWith('/api/tts') || endpoint.startsWith('/api/speech')) {
+    return 25000;
   }
   return 8000;
 }
@@ -694,19 +694,26 @@ export const api = {
     };
   },
 
-  // Text to Speech
+  // Text to Speech (Edge Neural TTS: en-IN-PrabhatNeural, kn-IN-SapnaNeural, hi-IN-SwaraNeural)
   async synthesizeTTS(text, language = 'en', voice_id = null, signalOrOpts = null) {
     const isSignal = signalOrOpts && typeof signalOrOpts === 'object' && 'aborted' in signalOrOpts;
     const signal = isSignal ? signalOrOpts : signalOrOpts?.signal || null;
     const speed = isSignal ? 1.0 : Number(signalOrOpts?.speed) || 1.0;
+    const hasAuth = Boolean(getStorageItem('accessed_auth_token'));
+    const safeLang = ['kn', 'hi'].includes(language) ? language : 'en';
+
+    const endpoint = hasAuth ? '/api/tts' : '/api/tts/preview';
+    const payload = hasAuth
+      ? { text, language: safeLang, voice_id, speed }
+      : { text: String(text || '').slice(0, 600), language: safeLang, speed };
 
     const fetchOpts = {
       method: 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify({ text, language, voice_id, speed })
+      body: JSON.stringify(payload)
     };
     if (signal) fetchOpts.signal = signal;
-    const res = await request('/api/tts', fetchOpts);
+    const res = await request(endpoint, fetchOpts);
     if (!res.ok) throw new Error('TTS service unavailable');
     const data = await res.json();
     return {
@@ -720,6 +727,23 @@ export const api = {
       headers: getAuthHeaders()
     });
     if (!res.ok) throw new Error('Failed to fetch TTS voices');
+    return res.json();
+  },
+
+  // Speech to Text (Groq Whisper / Gemini Audio + Web Speech fallback)
+  async transcribeSpeech(audioBlob, language = 'en', filename = 'voice-input.webm') {
+    const formData = new FormData();
+    formData.append('file', audioBlob, filename);
+    if (language) formData.append('language', language);
+
+    const res = await request('/api/speech/transcribe', {
+      method: 'POST',
+      headers: getAuthHeaders(true),
+      body: formData
+    });
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, 'Speech recognition unavailable'));
+    }
     return res.json();
   },
 
