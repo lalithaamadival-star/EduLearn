@@ -37,11 +37,10 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-3.8-flash"
     GEMINI_FALLBACK_MODEL: str = "gemini-3.5-flash-lite"
 
-    # TTS Engine Configuration
-    TTS_PROVIDER: str = "edge_tts" # Free human neural voices (no API key required)
+    # TTS Engine Configuration (Strictly Edge Neural TTS EN/KN voices)
+    TTS_PROVIDER: str = "edge_tts"
     EDGE_VOICE_EN: str = "en-IN-PrabhatNeural"
     EDGE_VOICE_KN: str = "kn-IN-SapnaNeural"
-    EDGE_VOICE_HI: str = "hi-IN-SwaraNeural"
 
     # STT Engine Configuration (Groq Whisper + Gemini Audio fallback)
     STT_PROVIDER: str = "groq"

@@ -16,14 +16,14 @@ router = APIRouter(prefix="/api/tts", tags=["Text-to-Speech Engine"])
 
 class TTSPreviewRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=600)
-    language: Literal["en", "kn", "hi"] = "en"
+    language: Literal["en", "kn"] = "en"
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
 @router.get("/voices")
 async def list_configured_voices():
     """
-    Returns active Neural Voice configuration for English, Kannada, and Hindi.
+    Returns active Edge TTS Neural Voice configuration strictly for English (Prabhat) and Kannada (Sapna).
     """
     return {
         "active_provider": settings.TTS_PROVIDER,
@@ -44,14 +44,6 @@ async def list_configured_voices():
                 "tier": "free_human_neural",
                 "is_default": False,
             },
-            {
-                "language": "hi",
-                "label": "Microsoft Neural (Swara - Hindi)",
-                "voice_id": settings.EDGE_VOICE_HI,
-                "provider": "edge_tts",
-                "tier": "free_human_neural",
-                "is_default": False,
-            },
         ],
     }
 
@@ -60,9 +52,8 @@ async def list_configured_voices():
 @router.post("/synthesize", response_model=TTSResponse)
 async def generate_speech(req: TTSRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """
-    Synthesizes natural speech using Microsoft Neural Speech Models (Edge TTS)
-    with bounded speed-keyed audio caching.
-    Supports English (Prabhat), Kannada (Sapna), and Hindi (Swara).
+    Synthesizes natural speech exclusively via Edge TTS (edge_tts)
+    using English (en-IN-PrabhatNeural) and Kannada (kn-IN-SapnaNeural).
     """
     res = await tts_service.synthesize(
         text=req.text,
@@ -73,9 +64,9 @@ async def generate_speech(req: TTSRequest, user: Dict[str, Any] = Depends(get_cu
 
     return TTSResponse(
         audio_url=res.get("audio_url"),
-        use_browser_fallback=res.get("use_browser_fallback", False),
+        use_browser_fallback=False,
         transcript=res.get("transcript", req.text),
-        voice_name=res.get("voice_name", "Neural Voice"),
+        voice_name=res.get("voice_name", "Microsoft Neural (Prabhat - Indian English)"),
         voice_id=res.get("voice_id"),
         duration_estimate_sec=res.get("duration_estimate_sec", 5.0),
         error_detail=res.get("error_detail"),
@@ -85,7 +76,7 @@ async def generate_speech(req: TTSRequest, user: Dict[str, Any] = Depends(get_cu
 @router.post("/preview", response_model=TTSResponse)
 async def preview_speech(req: TTSPreviewRequest):
     """
-    Bounded public Edge TTS preview endpoint for pre-login accessibility demos (EN/KN/HI).
+    Bounded public Edge TTS preview endpoint strictly using EN/KN configured voices.
     """
     res = await tts_service.synthesize(
         text=req.text,
@@ -96,9 +87,9 @@ async def preview_speech(req: TTSPreviewRequest):
 
     return TTSResponse(
         audio_url=res.get("audio_url"),
-        use_browser_fallback=res.get("use_browser_fallback", False),
+        use_browser_fallback=False,
         transcript=res.get("transcript", req.text),
-        voice_name=res.get("voice_name", "Neural Voice"),
+        voice_name=res.get("voice_name", "Microsoft Neural (Prabhat - Indian English)"),
         voice_id=res.get("voice_id"),
         duration_estimate_sec=res.get("duration_estimate_sec", 5.0),
         error_detail=res.get("error_detail"),

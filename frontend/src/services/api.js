@@ -66,7 +66,10 @@ function resolveTimeoutMs(endpoint, explicitMs) {
   ) {
     return 45000;
   }
-  if (endpoint.startsWith('/api/tts') || endpoint.startsWith('/api/speech') || endpoint.startsWith('/api/auth')) {
+  if (endpoint.startsWith('/api/tts')) {
+    return 45000;
+  }
+  if (endpoint.startsWith('/api/speech') || endpoint.startsWith('/api/auth')) {
     return 25000;
   }
   return 8000;
@@ -749,17 +752,18 @@ export const api = {
     };
   },
 
-  // Text to Speech (Edge Neural TTS: en-IN-PrabhatNeural, kn-IN-SapnaNeural, hi-IN-SwaraNeural)
+  // Text to Speech (Strictly Edge Neural TTS: en-IN-PrabhatNeural & kn-IN-SapnaNeural)
   async synthesizeTTS(text, language = 'en', voice_id = null, signalOrOpts = null) {
     const isSignal = signalOrOpts && typeof signalOrOpts === 'object' && 'aborted' in signalOrOpts;
     const signal = isSignal ? signalOrOpts : signalOrOpts?.signal || null;
     const speed = isSignal ? 1.0 : Number(signalOrOpts?.speed) || 1.0;
     const hasAuth = Boolean(getStorageItem('accessed_auth_token'));
-    const safeLang = ['kn', 'hi'].includes(language) ? language : 'en';
+    const safeLang = language === 'kn' ? 'kn' : 'en';
+    const safeVoiceId = safeLang === 'kn' ? 'kn-IN-SapnaNeural' : 'en-IN-PrabhatNeural';
 
     const endpoint = hasAuth ? '/api/tts' : '/api/tts/preview';
     const payload = hasAuth
-      ? { text, language: safeLang, voice_id, speed }
+      ? { text, language: safeLang, voice_id: voice_id || safeVoiceId, speed }
       : { text: String(text || '').slice(0, 600), language: safeLang, speed };
 
     const fetchOpts = {

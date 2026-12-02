@@ -4,13 +4,7 @@ import { Button, IconButton } from './Button';
 import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOrientationContext';
 import { api } from '../../services/api';
 
-function resolveWebSpeechLang(language) {
-  if (language === 'kn') return 'kn-IN';
-  if (language === 'hi') return 'hi-IN';
-  return 'en-US';
-}
-
-function splitSpeechChunks(rawText, maxLen = 3500) {
+function splitSpeechChunks(rawText, maxLen = 550) {
   const clean = String(rawText || '').trim();
   if (!clean) return [];
   if (clean.length <= maxLen) return [clean];
@@ -52,15 +46,23 @@ export function AudioPlayer({
   const [chunkProgress, setChunkProgress] = useState({ index: 0, total: 1 });
 
   const audioRef = useRef(null);
-  const utteranceRef = useRef(null);
   const abortControllerRef = useRef(null);
   const playSeqRef = useRef(0);
   const playPauseRef = useRef(null);
   const chunksRef = useRef([]);
   const chunkIndexRef = useRef(0);
   const chunkUrlsRef = useRef({});
+  const prefetchInFlightRef = useRef({});
   const playChunkRef = useRef(null);
   const { announce, stopCurrentAudio } = useAuditoryOrientation();
+
+  const resolvedLang = language === 'kn' ? 'kn' : 'en';
+  const resolvedVoiceId =
+    voiceId === 'kn-IN-SapnaNeural' || voiceId === 'en-IN-PrabhatNeural'
+      ? voiceId
+      : resolvedLang === 'kn'
+        ? 'kn-IN-SapnaNeural'
+        : 'en-IN-PrabhatNeural';
 
   const stopPlayback = useCallback(() => {
     playSeqRef.current++;
@@ -76,20 +78,16 @@ export function AudioPlayer({
         audioRef.current.currentTime = 0;
       } catch {}
     }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {}
-    }
     setIsPlaying(false);
     setIsLoading(false);
   }, []);
 
   useEffect(() => {
     stopPlayback();
-    chunksRef.current = splitSpeechChunks(transcript);
+    chunksRef.current = splitSpeechChunks(transcript, 550);
     chunkIndexRef.current = 0;
     chunkUrlsRef.current = audioUrl ? { 0: audioUrl } : {};
+    prefetchInFlightRef.current = {};
     setActiveAudioUrl(audioUrl || null);
     setCurrentVoiceName(voiceName);
     setInfoMessage(null);
@@ -108,50 +106,27 @@ export function AudioPlayer({
     }
   }, [rate]);
 
-  const fallbackToWebSpeechFrom = useCallback((startIdx, seqToken) => {
-    if (seqToken !== undefined && seqToken !== playSeqRef.current) return;
-    const chunks = chunksRef.current.length > 0 ? chunksRef.current : splitSpeechChunks(transcript);
-    if (typeof window === 'undefined' || !('speechSynthesis' in window) || chunks.length === 0) {
-      setIsPlaying(false);
-      announce('Speech synthesis unavailable.', 'assertive');
-      return;
-    }
-
-    const speakIdx = (idx) => {
-      if (seqToken !== playSeqRef.current) return;
-      if (idx >= chunks.length) {
-        setIsPlaying(false);
-        chunkIndexRef.current = 0;
-        announce('Audio playback completed.', 'polite');
-        return;
+  const prefetchChunk = useCallback(async (nextIdx, mySeq) => {
+    const chunks = chunksRef.current;
+    if (!chunks || nextIdx >= chunks.length) return;
+    if (chunkUrlsRef.current[nextIdx] || prefetchInFlightRef.current[nextIdx]) return;
+    prefetchInFlightRef.current[nextIdx] = true;
+    try {
+      const res = await api.synthesizeTTS(chunks[nextIdx], resolvedLang, resolvedVoiceId, {
+        speed: rate
+      });
+      if (mySeq === playSeqRef.current && res && res.audio_url && !res.use_browser_fallback) {
+        chunkUrlsRef.current[nextIdx] = res.audio_url;
       }
-      chunkIndexRef.current = idx;
-      setChunkProgress({ index: idx, total: chunks.length });
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(chunks[idx]);
-      utterance.rate = rate;
-      utterance.lang = resolveWebSpeechLang(language);
-      utterance.onend = () => {
-        if (seqToken === playSeqRef.current) {
-          speakIdx(idx + 1);
-        }
-      };
-      utterance.onerror = () => {
-        if (seqToken === playSeqRef.current) {
-          setIsPlaying(false);
-        }
-      };
-      utteranceRef.current = utterance;
-      window.speechSynthesis.speak(utterance);
-    };
-
-    setIsPlaying(true);
-    announce('Playing through device speech synthesizer.', 'polite', false);
-    speakIdx(startIdx || 0);
-  }, [transcript, rate, language, announce]);
+    } catch {
+      // Foreground playChunkAt handles synthesis if background prefetch fails.
+    } finally {
+      delete prefetchInFlightRef.current[nextIdx];
+    }
+  }, [resolvedLang, resolvedVoiceId, rate]);
 
   const playChunkAt = useCallback(async (idx, mySeq) => {
-    const chunks = chunksRef.current.length > 0 ? chunksRef.current : splitSpeechChunks(transcript);
+    const chunks = chunksRef.current.length > 0 ? chunksRef.current : splitSpeechChunks(transcript, 550);
     if (chunks.length === 0 || mySeq !== playSeqRef.current) return;
     if (idx >= chunks.length) {
       chunkIndexRef.current = 0;
@@ -174,6 +149,7 @@ export function AudioPlayer({
         if (mySeq !== playSeqRef.current) return;
         setIsPlaying(true);
         setIsLoading(false);
+        prefetchChunk(idx + 1, mySeq);
         return;
       } catch {
         if (mySeq !== playSeqRef.current) return;
@@ -195,7 +171,7 @@ export function AudioPlayer({
     abortControllerRef.current = controller;
 
     try {
-      const res = await api.synthesizeTTS(chunks[idx], language, voiceId, {
+      const res = await api.synthesizeTTS(chunks[idx], resolvedLang, resolvedVoiceId, {
         signal: controller.signal,
         speed: rate
       });
@@ -207,11 +183,9 @@ export function AudioPlayer({
         setActiveAudioUrl(res.audio_url);
         setCurrentVoiceName(
           res.voice_name ||
-            (language === 'kn'
+            (resolvedLang === 'kn'
               ? 'Microsoft Neural (Sapna - Kannada)'
-              : language === 'hi'
-                ? 'Microsoft Neural (Swara - Hindi)'
-                : 'Microsoft Neural (Prabhat - Indian English)')
+              : 'Microsoft Neural (Prabhat - Indian English)')
         );
         setIsLoading(false);
         setIsPlaying(true);
@@ -219,27 +193,37 @@ export function AudioPlayer({
         if (audioRef.current) {
           audioRef.current.src = res.audio_url;
           audioRef.current.playbackRate = rate;
-          audioRef.current.play().catch(() => {
-            if (mySeq === playSeqRef.current) {
-              setIsPlaying(false);
-              fallbackToWebSpeechFrom(idx, mySeq);
-            }
-          });
+          audioRef.current.play()
+            .then(() => {
+              if (mySeq === playSeqRef.current) {
+                prefetchChunk(idx + 1, mySeq);
+              }
+            })
+            .catch(() => {
+              if (mySeq === playSeqRef.current) {
+                setIsPlaying(false);
+                setInfoMessage('Unable to start Edge TTS audio playback. Click Play to retry.');
+                announce('Edge TTS audio playback blocked or failed. Please retry.', 'assertive', false);
+              }
+            });
         }
         return;
       }
 
-      setCurrentVoiceName(res?.voice_name || 'Browser Web Speech Fallback');
-      if (res?.error_detail) setInfoMessage(res.error_detail);
+      setInfoMessage(
+        res?.error_detail || 'Edge TTS neural speech failed to generate audio. Please retry.'
+      );
       setIsLoading(false);
-      fallbackToWebSpeechFrom(idx, mySeq);
+      setIsPlaying(false);
+      announce('Edge TTS audio synthesis unavailable. Please retry.', 'assertive', false);
     } catch (err) {
       if (mySeq !== playSeqRef.current || err?.name === 'AbortError') return;
-      setInfoMessage('Backend audio unreachable; using device Web Speech engine.');
+      setInfoMessage('Edge TTS backend audio unreachable. Check server connection and retry.');
       setIsLoading(false);
-      fallbackToWebSpeechFrom(idx, mySeq);
+      setIsPlaying(false);
+      announce('Edge TTS backend audio unreachable. Please retry.', 'assertive', false);
     }
-  }, [transcript, rate, language, voiceId, announce, fallbackToWebSpeechFrom]);
+  }, [transcript, rate, resolvedLang, resolvedVoiceId, announce, prefetchChunk]);
 
   useEffect(() => {
     playChunkRef.current = playChunkAt;
@@ -301,7 +285,8 @@ export function AudioPlayer({
         onError={() => {
           setIsPlaying(false);
           setIsLoading(false);
-          fallbackToWebSpeechFrom(chunkIndexRef.current || 0, playSeqRef.current);
+          setInfoMessage('Failed to load Edge TTS audio stream. Please retry.');
+          announce('Failed to load Edge TTS audio stream.', 'assertive', false);
         }}
         className="hidden"
       />

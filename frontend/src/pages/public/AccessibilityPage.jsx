@@ -184,8 +184,8 @@ export function AccessibilityPage() {
           <p className="text-xs text-slate-400">Answers Where am I? What can I do? What just happened? using ARIA live regions.</p>
         </div>
         <div className="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
-          <div className="text-indigo-400 font-bold text-xs uppercase font-mono">3. Dual TTS Architecture</div>
-          <p className="text-xs text-slate-400">High-fidelity neural voice with instant automatic fallback to Browser SpeechSynthesis.</p>
+          <div className="text-indigo-400 font-bold text-xs uppercase font-mono">3. Edge Neural TTS</div>
+          <p className="text-xs text-slate-400">Microsoft Edge Neural TTS exclusively using en-IN-PrabhatNeural and kn-IN-SapnaNeural.</p>
         </div>
         <div className="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
           <div className="text-indigo-400 font-bold text-xs uppercase font-mono">4. Speech-to-Text</div>

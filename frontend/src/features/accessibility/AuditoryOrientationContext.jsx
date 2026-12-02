@@ -5,10 +5,31 @@ import { api } from '../../services/api';
 
 const AuditoryOrientationContext = createContext(null);
 
-function resolveBrowserLang(lang) {
-  if (lang === 'kn') return 'kn-IN';
-  if (lang === 'hi') return 'hi-IN';
-  return 'en-US';
+function splitOrientationChunks(rawText, maxLen = 550) {
+  const clean = (rawText || '').trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) return [clean];
+
+  const chunks = [];
+  let rest = clean;
+  while (rest.length > 0) {
+    if (rest.length <= maxLen) {
+      chunks.push(rest);
+      break;
+    }
+    const slice = rest.slice(0, maxLen);
+    let cut = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('? '), slice.lastIndexOf('! '), slice.lastIndexOf('\n'));
+    if (cut < Math.floor(maxLen * 0.4)) {
+      cut = slice.lastIndexOf(' ');
+    }
+    if (cut < Math.floor(maxLen * 0.3)) {
+      cut = maxLen;
+    }
+    const piece = rest.slice(0, cut + 1).trim();
+    if (piece) chunks.push(piece);
+    rest = rest.slice(cut + 1).trim();
+  }
+  return chunks;
 }
 
 export function AuditoryOrientationProvider({ children }) {
@@ -55,35 +76,7 @@ export function AuditoryOrientationProvider({ children }) {
       activeAudioRef.current = null;
     }
 
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {}
-    }
   }, []);
-
-  const speakWithBrowserFallback = useCallback((text, seq, onDone = null) => {
-    if (seq !== currentSeqRef.current) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      if (onDone) onDone();
-      return;
-    }
-    try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = preferences.speech_rate || 1.0;
-      utterance.lang = resolveBrowserLang(preferences.selected_language);
-      utterance.onend = () => {
-        if (onDone) onDone();
-      };
-      utterance.onerror = () => {
-        if (onDone) onDone();
-      };
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      if (onDone) onDone();
-    }
-  }, [preferences.speech_rate, preferences.selected_language]);
 
   const playNeuralOrFallback = useCallback(async (rawText, { onDone = null } = {}) => {
     const cleanText = (rawText || '').trim();
@@ -95,72 +88,73 @@ export function AuditoryOrientationProvider({ children }) {
     stopCurrentAudio();
     const mySeq = ++currentSeqRef.current;
 
-    const lang = preferences.selected_language || 'en';
+    const lang = preferences.selected_language === 'kn' ? 'kn' : 'en';
+    const voiceId = lang === 'kn' ? 'kn-IN-SapnaNeural' : 'en-IN-PrabhatNeural';
     const rate = preferences.speech_rate || 1.0;
-    // Cap request payload under backend 5000-char TTS limit while preserving sentence boundary
-    let ttsText = cleanText;
-    if (ttsText.length > 4500) {
-      const slice = ttsText.slice(0, 4500);
-      const cut = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('? '), slice.lastIndexOf('! '));
-      ttsText = cut > 2000 ? slice.slice(0, cut + 1) : slice;
-    }
-    const cacheKey = `${ttsText}_${lang}_${rate}`;
+    const chunks = splitOrientationChunks(cleanText, 550);
 
-    if (audioCacheRef.current.has(cacheKey)) {
-      const cachedUrl = audioCacheRef.current.get(cacheKey);
-      if (mySeq !== currentSeqRef.current) return;
-      try {
-        const audio = new Audio(cachedUrl);
-        audio.playbackRate = rate;
-        activeAudioRef.current = audio;
-        audio.onended = () => {
-          if (activeAudioRef.current === audio) activeAudioRef.current = null;
-          if (onDone) onDone();
-        };
-        audio.onerror = () => {
-          if (activeAudioRef.current === audio) activeAudioRef.current = null;
-          speakWithBrowserFallback(ttsText, mySeq, onDone);
-        };
-        await audio.play();
-        return;
-      } catch {
-        if (mySeq !== currentSeqRef.current) return;
+    const fetchChunkUrl = async (textChunk) => {
+      const cacheKey = `${textChunk}_${voiceId}_${rate}`;
+      if (audioCacheRef.current.has(cacheKey)) {
+        return audioCacheRef.current.get(cacheKey);
       }
-    }
-
-    try {
       const controller = new AbortController();
       abortControllerRef.current = controller;
-
-      const res = await api.synthesizeTTS(ttsText, lang, null, {
+      const res = await api.synthesizeTTS(textChunk, lang, voiceId, {
         signal: controller.signal,
         speed: rate
       });
-
-      if (mySeq !== currentSeqRef.current) return;
-
       if (res && res.audio_url && !res.use_browser_fallback) {
         audioCacheRef.current.set(cacheKey, res.audio_url);
-        const audio = new Audio(res.audio_url);
-        audio.playbackRate = rate;
-        activeAudioRef.current = audio;
-        audio.onended = () => {
-          if (activeAudioRef.current === audio) activeAudioRef.current = null;
+        return res.audio_url;
+      }
+      return null;
+    };
+
+    try {
+      for (let i = 0; i < chunks.length; i++) {
+        if (mySeq !== currentSeqRef.current) return;
+        const audioUrl = await fetchChunkUrl(chunks[i]);
+        if (mySeq !== currentSeqRef.current) return;
+        if (!audioUrl) {
           if (onDone) onDone();
-        };
-        audio.onerror = () => {
-          if (activeAudioRef.current === audio) activeAudioRef.current = null;
-          speakWithBrowserFallback(ttsText, mySeq, onDone);
-        };
-        await audio.play();
-      } else {
-        speakWithBrowserFallback(ttsText, mySeq, onDone);
+          return;
+        }
+
+        if (i + 1 < chunks.length) {
+          fetchChunkUrl(chunks[i + 1]).catch(() => {});
+        }
+
+        await new Promise((resolve) => {
+          if (mySeq !== currentSeqRef.current) {
+            resolve();
+            return;
+          }
+          const audio = new Audio(audioUrl);
+          audio.playbackRate = rate;
+          activeAudioRef.current = audio;
+          audio.onended = () => {
+            if (activeAudioRef.current === audio) activeAudioRef.current = null;
+            resolve();
+          };
+          audio.onerror = () => {
+            if (activeAudioRef.current === audio) activeAudioRef.current = null;
+            resolve();
+          };
+          audio.play().catch(() => {
+            if (activeAudioRef.current === audio) activeAudioRef.current = null;
+            resolve();
+          });
+        });
+      }
+      if (mySeq === currentSeqRef.current && onDone) {
+        onDone();
       }
     } catch (err) {
       if (mySeq !== currentSeqRef.current || err?.name === 'AbortError') return;
-      speakWithBrowserFallback(ttsText, mySeq, onDone);
+      if (onDone) onDone();
     }
-  }, [preferences.speech_rate, preferences.selected_language, stopCurrentAudio, speakWithBrowserFallback]);
+  }, [preferences.speech_rate, preferences.selected_language, stopCurrentAudio]);
 
   const speakVoiceAnnouncement = useCallback(async (text, { force = false, onDone = null } = {}) => {
     if (!force && !preferences.auditory_orientation) {
