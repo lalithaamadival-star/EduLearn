@@ -1,6 +1,7 @@
 from typing import List, Dict, Any, Optional
 from app.services.ai.groq_provider import GroqProvider
 from app.services.ai.openrouter_provider import OpenRouterProvider
+from app.services.ai.language_utils import infer_language_spec
 from app.models.schemas import AIChatContext
 from app.core.logging import logger
 
@@ -19,7 +20,7 @@ class AIOrchestrator:
             "1. Ground explanations in the student's active lesson and educational context.\n"
             "2. ALWAYS structure your answer neatly with semantic markdown headings (e.g. '### 1. Conceptual Foundation', '### 2. Code Example', '### 3. Key Takeaway').\n"
             "3. Use bulleted lists with bold keyword anchors (e.g. '- **Core Rule:** Explanation') or numbered steps for sequences.\n"
-            "4. Provide concrete code snippets in fenced code blocks with language tags (e.g. ```python ... ```) where applicable.\n"
+            "4. Provide concrete code snippets in the active course or requested programming language (such as java, csharp for .NET, javascript, python, or sql) using tagged fenced code blocks (```<language> ... ```) where applicable.\n"
             "5. Always end with a dedicated '### 💡 Key Takeaway' section containing the core mental model.\n"
             "6. Keep language fluent, clear, and natural so it sounds great when read aloud via speech synthesis.\n"
             "7. Never output unstructured walls of text without headings or paragraphs.\n"
@@ -112,23 +113,21 @@ class AIOrchestrator:
         if not last_user_msg:
             last_user_msg = "Help me understand this lesson."
         topic = (context and context.lesson_title) or "the current educational topic"
-        
+        course_hint = (context and context.course_title) or ""
+        lang_spec = infer_language_spec(course_hint, topic, last_user_msg)
+        example_code = lang_spec["concept_example"].format(topic=topic)
+
         content = (
             f"### 1. Conceptual Foundation: {topic}\n"
-            f"When examining **\"{last_user_msg}\"**, the core concept connects to how programs structure memory, reference bindings, and perform state transitions.\n\n"
+            f"When examining **\"{last_user_msg}\"**, the core concept connects how {lang_spec['label']} applications structure data flow, encapsulate logic, and manage state reliably.\n\n"
             f"### 2. Practical Application & Code Example\n"
-            f"- **Object Allocation:** Every variable name in Python is a label bound to an object in heap memory.\n"
-            f"- **Mutability Principle:** Immutable objects (integers, strings, tuples) cannot be altered in-place. Mutable objects (lists, dictionaries) can change their contents without changing memory address.\n\n"
-            f"```python\n"
-            f"# Demonstration: Memory References & Mutability\n"
-            f"numbers = [1, 2, 3]        # Mutable list created on heap\n"
-            f"alias = numbers            # alias references the exact same list\n"
-            f"alias.append(4)            # Mutates in-place\n"
-            f"print(numbers)             # Outputs: [1, 2, 3, 4]\n"
-            f"print(id(numbers) == id(alias)) # True: identical heap address\n"
+            f"- **Modular Encapsulation:** Group responsibilities cleanly into cohesive functions, classes, or services.\n"
+            f"- **Predictable State:** Validate inputs early and avoid unintended side effects across shared references.\n\n"
+            f"```{lang_spec['tag']}\n"
+            f"{example_code}\n"
             f"```\n\n"
-            f"### 💡 Key Takeaway\n"
-            f"Remember: Variable assignment binds names to memory references. If you need independent state, always create an explicit copy using `.copy()` or `deepcopy()`."
+            f"### Key Takeaway\n"
+            f"Always align your implementation style with your target course stack ({lang_spec['label']}), verify edge cases, and keep structure readable for both screen readers and teammates."
         )
 
         return {

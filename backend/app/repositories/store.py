@@ -1009,6 +1009,29 @@ class LiveSupabaseDataStore:
         self.document_jobs[job_id] = job_copy
         return job_copy
 
+    def delete_document_job(self, job_id: str) -> bool:
+        jid = str(job_id)
+        exists_mem = jid in self.document_jobs
+
+        if self.db_url:
+            try:
+                with self._connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "DELETE FROM public.document_jobs WHERE job_id = %s OR id::text = %s;",
+                            (jid, jid),
+                        )
+                        if cur.rowcount == 0 and not exists_mem:
+                            return False
+            except Exception as e:
+                logger.error(f"Failed to delete document job from Supabase: {e}")
+                raise DatabasePersistenceError("Failed to delete document.") from e
+        elif not exists_mem:
+            return False
+
+        self.document_jobs.pop(jid, None)
+        return True
+
     def update_student_selected_teacher(self, student_id: str, teacher_id: str):
         sid = str(student_id)
         tid = str(teacher_id)

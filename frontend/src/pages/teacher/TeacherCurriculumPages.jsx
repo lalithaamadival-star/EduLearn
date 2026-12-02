@@ -274,7 +274,7 @@ export function TeacherAIAssistantPage() {
   const [generalLoading, setGeneralLoading] = useState(false);
 
   // Quiz generator state
-  const [quizTopic, setQuizTopic] = useState('Python Memory References & Object Mutability');
+  const [quizTopic, setQuizTopic] = useState('Core Architecture & Object-Oriented Design');
   const [quizQuestionCount] = useState(3);
   const [quizLoading, setQuizLoading] = useState(false);
   const [generatedQuiz, setGeneratedQuiz] = useState(null);
@@ -282,7 +282,7 @@ export function TeacherAIAssistantPage() {
   const [pushedQuizId, setPushedQuizId] = useState(null);
 
   // AI Assignment generator state
-  const [asgTopic, setAsgTopic] = useState('Python Dictionary Comprehensions & In-Memory Indexing');
+  const [asgTopic, setAsgTopic] = useState('Clean Architecture, Modular Design & Exception Handling');
   const [asgDifficulty, setAsgDifficulty] = useState('Intermediate');
   const [asgNotes, setAsgNotes] = useState('');
   const [asgLoading, setAsgLoading] = useState(false);
@@ -345,7 +345,10 @@ export function TeacherAIAssistantPage() {
     announce("AI Co-pilot generating curriculum draft.", "polite");
 
     try {
-      const res = await api.aiTeacherAssist(prompt);
+      const courseCtx = selectedCourseDetail?.title
+        ? `Target Course: ${selectedCourseDetail.title}\nEducator Prompt: ${prompt}`
+        : prompt;
+      const res = await api.aiTeacherAssist(courseCtx);
       setGeneralResponse(res.content);
       announce("Curriculum draft generated: " + cleanSpokenText(res.content, 350), "polite", true);
     } catch (err) {
@@ -365,13 +368,15 @@ export function TeacherAIAssistantPage() {
     setPushedQuizId(null);
     announce("AI generating diagnostic assessment questions.", "polite");
 
-    const systemInstruction = `You are an expert inclusive computer science educator. 
-Generate an accessible diagnostic quiz for students on the topic: "${quizTopic}".
+    const activeCourseTitle = selectedCourseDetail?.title || courses.find(c => String(c.id) === String(selectedCourseId))?.title || 'Curriculum Course';
+    const systemInstruction = `You are an expert inclusive computer science educator.
+Generate an accessible diagnostic quiz for the course "${activeCourseTitle}" on the topic: "${quizTopic}".
+Use examples and terminology strictly aligned with "${activeCourseTitle}" and "${quizTopic}" (never switch to Python if teaching Java, .NET/C#, JavaScript, SQL, or another technology).
 Generate exactly ${quizQuestionCount} questions.
 Respond ONLY with a valid JSON object without markdown fences, matching this exact schema:
 {
   "title": "Mastery Quiz: ${quizTopic}",
-  "description": "Diagnostic assessment testing conceptual mastery.",
+  "description": "Diagnostic assessment testing conceptual mastery in ${activeCourseTitle}.",
   "passing_score": 70,
   "questions": [
     {
@@ -400,47 +405,47 @@ Respond ONLY with a valid JSON object without markdown fences, matching this exa
       }
 
       if (!parsed || !parsed.questions || parsed.questions.length === 0) {
-        // High quality fallback questions
+        // High quality course-aware fallback questions
         parsed = {
           title: `Mastery Check: ${quizTopic}`,
-          description: "Diagnostic assessment on core concepts and mental models.",
+          description: `Diagnostic assessment on ${quizTopic} for ${activeCourseTitle}.`,
           passing_score: 70,
           questions: [
             {
               id: "q-1",
-              question_text: `In ${quizTopic}, what distinguishes a direct reference binding from a copy of a value?`,
+              question_text: `In ${quizTopic} (${activeCourseTitle}), why is modular encapsulation important when sharing references across components?`,
               options: [
-                "A reference points to the same underlying heap object; mutations affect both names",
-                "References always create an independent clone in memory",
-                "Primitive types cannot be assigned to variables",
-                "Reassignment modifies the contents of all previously linked variables"
+                "It isolates internal state changes so shared references do not cause unexpected side effects",
+                "It disables all heap memory allocation at runtime",
+                "It prevents compiler or runtime type checking",
+                "It duplicates every read-only constant on every call"
               ],
               correct_index: 0,
-              explanation: "In reference-based architectures, variables store references to heap memory. Multiple variables can reference the same mutable object."
+              explanation: "Encapsulating mutable state behind clean interfaces prevents external callers from corrupting shared objects."
             },
             {
               id: "q-2",
-              question_text: `When modifying a mutable collection in-place, which outcome occurs?`,
+              question_text: `When modifying a mutable data structure in-place during ${quizTopic}, what happens to existing references pointing to it?`,
               options: [
-                "The memory address of the collection changes completely",
-                "The existing object is mutated at its original memory reference",
-                "A new immutable snapshot is generated automatically",
-                "Python throws an AliasingException"
+                "Their references become invalid immediately",
+                "They observe the updated state because they point to the same underlying instance",
+                "The runtime automatically rolls back the mutation",
+                "The language engine raises a compilation error"
               ],
               correct_index: 1,
-              explanation: "In-place modifications mutate the underlying object directly without allocating a new object reference."
+              explanation: "In-place mutations alter the underlying object instance referenced by all aliases pointing to it."
             },
             {
               id: "q-3",
-              question_text: `Which programming practice prevents unintended side-effects across shared state?`,
+              question_text: `Which engineering practice best prevents unintended side-effects and improves testability in ${activeCourseTitle}?`,
               options: [
-                "Creating explicit shallow or deep copies before mutation",
-                "Using global variables across multiple module boundaries",
-                "Ignoring object references and relying on Garbage Collection",
-                "Disabling type hints"
+                "Using defensive copies, clear interfaces, and explicit error handling",
+                "Storing all application state inside mutable global variables",
+                "Skipping boundary validation on public APIs",
+                "Ignoring unit and integration tests"
               ],
               correct_index: 0,
-              explanation: "Explicitly creating defensive copies (using copy() or deepcopy()) prevents unintended side-effects when passing mutable structures."
+              explanation: "Explicit validation, clear abstractions, and defensive copying prevent unintended state leaks across modules."
             }
           ]
         };
@@ -715,7 +720,7 @@ Respond ONLY with a valid JSON object without markdown fences, matching this exa
                 type="text"
                 value={quizTopic}
                 onChange={(e) => setQuizTopic(e.target.value)}
-                placeholder="e.g. Python Memory References, Object Mutability, and Aliasing"
+                placeholder="e.g. Java Spring Dependency Injection, .NET Core Middleware, or Python Memory References"
                 className="w-full p-2.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 text-xs focus-visible:ring-2 focus-visible:ring-amber-400"
               />
             </div>
@@ -725,17 +730,17 @@ Respond ONLY with a valid JSON object without markdown fences, matching this exa
                 <span>Quick Prompts:</span>
                 <button
                   type="button"
-                  onClick={() => setQuizTopic('Python Memory References & Mutability')}
+                  onClick={() => setQuizTopic('Java Spring Boot Dependency Injection & REST APIs')}
                   className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-2xs"
                 >
-                  Memory & Mutability
+                  Java Spring Boot
                 </button>
                 <button
                   type="button"
-                  onClick={() => setQuizTopic('Accessible Web Systems & Semantic ARIA')}
+                  onClick={() => setQuizTopic('.NET Core Entity Framework & LINQ Queries')}
                   className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-2xs"
                 >
-                  Semantic ARIA
+                  .NET Core &amp; C#
                 </button>
               </div>
 

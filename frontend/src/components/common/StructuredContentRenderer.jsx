@@ -73,7 +73,18 @@ export function cleanSpokenText(text, maxChars = 800, { includeCode = false } = 
   return cleaned;
 }
 
-export function CodeBlock({ code, language = 'python', isCompact = false }) {
+function detectCodeLanguage(code = '') {
+  const s = String(code || '').trim();
+  if (/^\s*using\s+System\b|\bConsole\.WriteLine\b|\bnamespace\s+[A-Z]/.test(s)) return 'csharp';
+  if (/\bpublic\s+(?:static\s+)?(?:class|interface|void)\b|\bSystem\.out\.println\b/.test(s)) return 'java';
+  if (/\b(?:SELECT|INSERT\s+INTO|UPDATE|CREATE\s+TABLE)\b/i.test(s) && /\bFROM\b|\bWHERE\b|\bVALUES\b/i.test(s)) return 'sql';
+  if (/^\s*(?:def\s+\w+\(|import\s+\w+|from\s+\w+\s+import|print\()/m.test(s)) return 'python';
+  if (/\b(?:const|let|function|export\s+(?:default|function)|console\.log)\b/.test(s)) return 'javascript';
+  if (/^\s*<[a-zA-Z!][^>]*>/.test(s)) return 'html';
+  return 'code';
+}
+
+export function CodeBlock({ code, language = 'code', isCompact = false }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -292,7 +303,7 @@ export function StructuredContentRenderer({ rawContent, className = '', isCompac
     }
     blocks.push({
       type: 'code',
-      language: match[1] || 'python',
+      language: (match[1] || '').trim() || detectCodeLanguage(match[2]),
       content: match[2].trim()
     });
     lastIndex = match.index + match[0].length;

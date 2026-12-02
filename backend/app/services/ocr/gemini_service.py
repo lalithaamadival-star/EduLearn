@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 from app.core.config import settings
 from app.core.logging import logger
+from app.services.ai.language_utils import infer_language_spec
 
 _MULTIMODAL_INLINE_MIME_TYPES = {
     "application/pdf",
@@ -33,6 +34,28 @@ def _extract_docx_text(file_bytes: bytes) -> str:
             if texts:
                 paragraphs.append("".join(texts))
     return "\n\n".join(paragraphs).strip()
+
+
+def _extract_pptx_text(file_bytes: bytes) -> str:
+    """Extracts slide text in slide order from a .pptx archive using stdlib zipfile + XML parser."""
+    with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+        slide_names = [
+            n for n in zf.namelist()
+            if re.match(r"^ppt/slides/slide\d+\.xml$", n)
+        ]
+        slide_names.sort(key=lambda n: int(re.search(r"(\d+)", n).group(1)))
+        slides_text: List[str] = []
+        for idx, slide_name in enumerate(slide_names, start=1):
+            root = ET.fromstring(zf.read(slide_name))
+            lines: List[str] = []
+            for p in root.iter():
+                if p.tag.endswith("}p"):
+                    texts = [t.text for t in p.iter() if t.tag.endswith("}t") and t.text]
+                    if texts:
+                        lines.append("".join(texts))
+            if lines:
+                slides_text.append(f"## Slide {idx}\n" + "\n".join(lines))
+    return "\n\n".join(slides_text).strip()
 
 
 def _parse_gemini_json(text_resp: str) -> Optional[Dict[str, Any]]:
@@ -115,10 +138,11 @@ class GeminiDocumentService:
         text_content_or_preview: str,
         file_bytes: Optional[bytes] = None,
         mime_type: Optional[str] = None,
+        course_title: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Processes document content through Gemini OCR and pedagogical structure extraction.
-        Supports multimodal binary inlineData (PDF/images) and .docx XML text extraction.
+        Supports multimodal binary inlineData (PDF/images) and .docx/.pptx XML text extraction.
         """
         lower_name = (file_name or "").lower()
         norm_mime = (mime_type or "").split(";")[0].strip().lower()
@@ -138,6 +162,11 @@ class GeminiDocumentService:
                 extracted_text = _extract_docx_text(file_bytes)
             except Exception as e:
                 logger.warning(f"DOCX XML text extraction fallback for {file_name}: {e}")
+        elif file_bytes and lower_name.endswith(".pptx"):
+            try:
+                extracted_text = _extract_pptx_text(file_bytes)
+            except Exception as e:
+                logger.warning(f"PPTX XML text extraction fallback for {file_name}: {e}")
         elif file_bytes and lower_name.endswith((".txt", ".md", ".csv")):
             extracted_text = file_bytes.decode("utf-8", errors="ignore")
         elif norm_mime not in _MULTIMODAL_INLINE_MIME_TYPES:
@@ -150,10 +179,16 @@ class GeminiDocumentService:
         else:
             input_section = f'Extracted text:\n"""{text_snippet}"""'
 
+        lang_spec = infer_language_spec(course_title, file_name, text_snippet[:800])
+        course_hint = f"Target Course: '{course_title}'.\n" if course_title else ""
+
         prompt = (
             f"You are the AccessEd Document Intelligence and Accessibility OCR Engine.\n"
             f"Analyze the uploaded educational file '{file_name}'.\n"
+            f"{course_hint}"
             f"Extract and structure the actual human-readable educational content into an accessible format.\n"
+            f"IMPORTANT: Preserve the document's exact subject and programming language/framework (such as Java, .NET/C#, C++, JavaScript, SQL, or Python). "
+            f"Use matching fenced code language tags (for example ```{lang_spec['tag']} when using {lang_spec['label']}) and NEVER rewrite Java, .NET, or other languages as Python.\n"
             f"Return a strict JSON object with these keys:\n"
             f"1. 'title': Document Title\n"
             f"2. 'headings': Array of section headings\n"
@@ -168,25 +203,16 @@ class GeminiDocumentService:
         if self.api_key:
             inline_payload = file_bytes if is_binary_multimodal else None
             inline_mime = norm_mime if is_binary_multimodal else None
+            candidate_models = []
+            for m in (self.primary_model, self.fallback_model, "gemini-2.5-flash", "gemini-2.0-flash"):
+                if m and m not in candidate_models:
+                    candidate_models.append(m)
 
-            try:
-                logger.info(f"Analyzing document with primary Gemini model: {self.primary_model}")
-                result = await self._query_gemini(
-                    self.primary_model,
-                    prompt,
-                    inline_bytes=inline_payload,
-                    inline_mime=inline_mime,
-                )
-                if result:
-                    return result
-            except Exception as e:
-                logger.warning(f"Primary Gemini model ({self.primary_model}) encountered error: {e}")
-
-            if self.fallback_model and self.fallback_model != self.primary_model:
+            for model_name in candidate_models:
                 try:
-                    logger.info(f"Attempting fallback Gemini model: {self.fallback_model}")
+                    logger.info(f"Analyzing document with Gemini model: {model_name}")
                     result = await self._query_gemini(
-                        self.fallback_model,
+                        model_name,
                         prompt,
                         inline_bytes=inline_payload,
                         inline_mime=inline_mime,
@@ -194,11 +220,25 @@ class GeminiDocumentService:
                     if result:
                         return result
                 except Exception as e:
-                    logger.warning(f"Fallback Gemini model ({self.fallback_model}) encountered error: {e}")
+                    logger.warning(f"Gemini model ({model_name}) encountered error: {e}")
 
-        # Structured local fallback (preserves extracted plain/DOCX text if available)
+        if text_snippet and len(text_snippet.strip()) >= 10:
+            try:
+                from app.services.ai.orchestrator import ai_orchestrator
+                ai_res = await ai_orchestrator.get_response(
+                    messages=[{"role": "user", "content": prompt}],
+                    action="pedagogy",
+                    system_prompt_override="Respond ONLY with valid JSON matching the requested document structure schema.",
+                )
+                parsed_ai = _parse_gemini_json(ai_res.get("content", ""))
+                if parsed_ai and parsed_ai.get("markdown_content"):
+                    return parsed_ai
+            except Exception as e:
+                logger.warning(f"AI orchestrator document structuring fallback skipped: {e}")
+
+        # Structured local fallback (preserves extracted plain/DOCX/PPTX text if available)
         title = file_name.rsplit(".", 1)[0].replace("-", " ").replace("_", " ").title()
-        if extracted_text and len(extracted_text.strip()) > 40:
+        if extracted_text and len(extracted_text.strip()) >= 10:
             return {
                 "title": f"{title} - Accessible Study Guide",
                 "headings": ["1. Extracted Document Text"],
@@ -209,6 +249,7 @@ class GeminiDocumentService:
                 "accessibility_notes": "Structured directly from source text extraction.",
             }
 
+        example_code = lang_spec["concept_example"].format(topic=title)
         return {
             "title": f"{title} - Accessible Lesson Curriculum",
             "headings": [
@@ -220,24 +261,22 @@ class GeminiDocumentService:
             "markdown_content": (
                 f"# {title}\n\n"
                 f"## 1. Executive Overview & Learning Objectives\n"
-                f"This document introduces the core principles of {title}, emphasizing "
-                f"inclusive design, equitable technical architecture, and resilient execution.\n\n"
+                f"This document introduces the core principles of {title} ({lang_spec['label']}), emphasizing "
+                f"clean software structure, accessible documentation, and reliable execution.\n\n"
                 f"## 2. Foundational Architecture\n"
-                f"- **Equivalence:** All critical information must be accessible via multiple modal representations.\n"
-                f"- **Structure:** Clear semantic hierarchy enables seamless navigation for screen-reader learners and keyboard users.\n"
-                f"- **Memory & State:** Predictable data pipelines reduce cognitive load and prevent unexpected system states.\n\n"
-                f"## 3. Practical Implementation\n"
-                f"```python\n"
-                f"# Demonstration of structured validation\n"
-                f"def validate_content_accessibility(element):\n"
-                f"    return element.has_aria_label and element.has_high_contrast\n"
+                f"- **Modularity:** Clear interfaces and component boundaries simplify maintenance and screen-reader navigation.\n"
+                f"- **Semantic Hierarchy:** Structured headings and labelled code blocks support every learning mode.\n"
+                f"- **Predictable State:** Explicit data flow and error handling prevent hidden runtime surprises.\n\n"
+                f"## 3. Practical Implementation ({lang_spec['label']})\n"
+                f"```{lang_spec['tag']}\n"
+                f"{example_code}\n"
                 f"```\n\n"
                 f"## 4. Key Takeaways\n"
-                f"Understanding these components empowers both educators and students to learn with confidence."
+                f"Applying {lang_spec['label']} structure alongside accessible formatting helps every student study independently."
             ),
             "simplified_summary": (
-                f"This document covers {title}. It explains why multimodal learning matters, "
-                f"shows code examples, and provides clear steps to verify accessibility."
+                f"This document covers {title} for {lang_spec['label']}. It explains key architecture concepts, "
+                f"shows structured examples, and outlines practical takeaways."
             ),
             "key_concepts": [
                 {"term": "Multimodal Equivalence", "definition": "Providing identical learning value across text, audio, and visual modes."},
@@ -245,15 +284,15 @@ class GeminiDocumentService:
             ],
             "suggested_quiz_questions": [
                 {
-                    "question_text": "What is the primary objective of multimodal equivalence?",
+                    "question_text": f"What is the primary goal when structuring {title} for inclusive engineering education?",
                     "options": [
-                        {"id": "opt-1", "text": "To create separate isolated applications for different disabilities"},
-                        {"id": "opt-2", "text": "To guarantee all learners have equal access to knowledge through adaptable presentation modes"},
-                        {"id": "opt-3", "text": "To replace all text with automated audio"},
-                        {"id": "opt-4", "text": "To reduce content depth for simplicity"},
+                        {"id": "opt-1", "text": "Removing technical code examples altogether"},
+                        {"id": "opt-2", "text": "Combining accurate technical architecture with accessible headings, transcripts, and tagged code blocks"},
+                        {"id": "opt-3", "text": "Creating isolated platforms for each accessibility mode"},
+                        {"id": "opt-4", "text": "Hiding structural headings from students"},
                     ],
                     "correct_answer": ["opt-2"],
-                    "explanation": "AccessEd ensures one unified platform adapts content so every learner can consume and engage with it effectively.",
+                    "explanation": "AccessEd delivers accurate technical depth while preserving semantic headings and tagged code blocks for every learner.",
                 }
             ],
             "accessibility_notes": "Well-structured semantic headers detected. Code snippets formatted with accessible contrast.",

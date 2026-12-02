@@ -2,7 +2,7 @@ import os
 import re
 import uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException, status
+from fastapi import APIRouter, UploadFile, File, Form, Query, Depends, HTTPException, status
 from fastapi.responses import FileResponse
 from typing import Dict, Any, Optional
 import httpx
@@ -62,6 +62,23 @@ async def _restore_from_supabase_storage(object_name: str, dest_path: str) -> bo
     except Exception as e:
         logger.warning(f"Supabase storage restore failed for {object_name}: {e}")
     return False
+
+
+async def _delete_from_supabase_storage(object_name: str):
+    if not object_name or not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
+        return
+    url = f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/object/{_STORAGE_BUCKET}/{object_name}"
+    headers = {
+        "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
+        "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.delete(url, headers=headers)
+            if resp.status_code not in (200, 204, 404):
+                logger.warning(f"Supabase storage delete note ({resp.status_code}): {resp.text[:160]}")
+    except Exception as e:
+        logger.warning(f"Supabase storage delete skipped for {object_name}: {e}")
 
 
 def _safe_filename(raw_name: Optional[str]) -> str:
@@ -181,7 +198,9 @@ async def upload_document(
     """
     teacher_id = str(user["id"])
     role = (user.get("role") or "").strip().upper()
+    selected_course_title = None
     if course_id:
+        data_store.sync_courses_and_lessons()
         course = data_store.courses.get(str(course_id))
         if not course:
             raise HTTPException(status_code=404, detail="Target course not found")
@@ -190,6 +209,7 @@ async def upload_document(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not own the selected target course.",
             )
+        selected_course_title = course.get("title")
 
     # Stream file upload in bounded 1 MB chunks to reject oversized uploads before buffering in RAM
     chunks = []
@@ -263,6 +283,7 @@ async def upload_document(
             text_content_or_preview=text_preview,
             file_bytes=content_bytes,
             mime_type=mime_type,
+            course_title=selected_course_title,
         )
         job_payload["extracted_structure"] = {
             "title": extracted.get("title", display_filename),
@@ -464,6 +485,7 @@ async def review_document(
 @router.post("/{job_id}/publish")
 async def publish_document_as_lesson(
     job_id: str,
+    course_id: Optional[str] = Query(None),
     user: Dict[str, Any] = Depends(require_role("TEACHER")),
 ):
     """
@@ -493,11 +515,19 @@ async def publish_document_as_lesson(
 
     # Resolve target course owned by this document's teacher (never borrow another educator's course)
     job_owner_id = str(job.get("teacher_id") or teacher_id)
+    effective_course_id = course_id or job.get("course_id")
     target_course = None
-    if job.get("course_id"):
-        candidate_c = data_store.courses.get(str(job["course_id"]))
+    if effective_course_id:
+        candidate_c = data_store.courses.get(str(effective_course_id))
+        if course_id and not candidate_c:
+            raise HTTPException(status_code=404, detail="Target course not found")
         if candidate_c and (role == "ADMIN" or str(candidate_c.get("teacher_id")) == job_owner_id):
             target_course = candidate_c
+        elif course_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not own the selected target course.",
+            )
 
     if not target_course:
         for c in data_store.courses.values():
@@ -561,4 +591,46 @@ async def publish_document_as_lesson(
     return {
         "status": "PUBLISHED",
         "lesson": saved_lesson,
+    }
+
+
+@router.delete("/{job_id}")
+async def delete_document_job(
+    job_id: str,
+    user: Dict[str, Any] = Depends(require_role("TEACHER")),
+):
+    """Deletes an educator's uploaded document record and cleans up stored files."""
+    data_store.sync_document_jobs()
+    if job_id not in data_store.document_jobs:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    job = dict(data_store.document_jobs[job_id])
+    role = (user.get("role") or "").strip().upper()
+    if role != "ADMIN" and str(job.get("teacher_id")) != str(user["id"]):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to delete this document.",
+        )
+
+    deleted = data_store.delete_document_job(job_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    # Remove physical file(s) strictly inside UPLOAD_ROOT if present
+    try:
+        disk_path = _resolve_job_disk_path(job, job_id)
+        if os.path.isfile(disk_path):
+            os.remove(disk_path)
+    except HTTPException:
+        pass
+    except Exception as e:
+        logger.warning(f"Local document file cleanup note for {job_id}: {e}")
+
+    storage_obj = (job.get("extracted_structure") or {}).get("storage_object") or f"{job_id}_{_safe_filename(job.get('file_name'))}"
+    await _delete_from_supabase_storage(storage_obj)
+
+    return {
+        "status": "DELETED",
+        "job_id": job_id,
+        "message": f"Document '{job.get('file_name', job_id)}' deleted.",
     }

@@ -646,11 +646,12 @@ export const api = {
     }
 
     const q = (data?.message || data?.prompt || '').toLowerCase();
-    let reply = "AccessEd AI Tutor: Connecting multi-modal representations helps deepen cognitive retention! Would you like a plain-language analogy or a practice quiz question?";
+    const courseHint = data?.context?.course_title || data?.context?.lesson_title || 'your active course';
+    let reply = `AccessEd AI Tutor: Connecting clear examples in ${courseHint} with plain-language steps helps deepen understanding! Ask for an analogy, code walkthrough, or practice question.`;
     if (q.includes('analogy') || q.includes('aliasing') || q.includes('memory')) {
-      reply = "Everyday Analogy: Think of a variable in Python like a contact name in your phone's address book, and the object on the heap like an actual person's house. If two contacts have the exact same address (aliasing), changes inside the house are visible through both contacts.";
+      reply = "Everyday Analogy: Think of a variable or object reference like a contact name in your phone's address book pointing to an actual house. If two references point to the same underlying object in memory, changes to that object are visible through both.";
     } else if (q.includes('quiz') || q.includes('question') || q.includes('practice')) {
-      reply = "Practice Question: Why do variables assigned to integer 100 often evaluate to `True` with `is` in CPython? (Hint: CPython pre-caches small integers from -5 to 256 as singleton heap objects.)";
+      reply = `Practice Question: In ${courseHint}, how do modular abstractions and clear interfaces prevent unintended side effects across components?`;
     }
     return {
       content: reply,
@@ -728,24 +729,24 @@ export const api = {
     }
 
     const topic = (payload?.topic || 'Core Programming & Data Structures').trim();
-    const course = payload?.course_title || 'Computer Science Curriculum';
+    const course = payload?.course_title || 'Curriculum Course';
     const diff = payload?.difficulty || 'Intermediate';
 
     return {
       title: `Assignment: ${topic} Implementation & Verification`,
-      instructions: `### Learning Objectives
+      instructions: `## Learning Objectives
 - Demonstrate hands-on conceptual mastery of **${topic}** within **${course}**.
-- Formulate, implement, and verify an algorithmic solution with edge-case handling.
-- Articulate tradeoffs, memory footprint, and complexity of your solution.
+- Formulate, implement, and verify a modular solution in the course's target language with edge-case handling.
+- Articulate tradeoffs, memory behavior, and complexity of your solution.
 
-### Technical Challenge (${diff} Level)
-1. Write a modular Python module implementing the core requirements for **${topic}**.
-2. Design assertions covering standard inputs and boundary edge cases.
+## Technical Challenge (${diff} Level)
+1. Write a clean, modular component or program in the target stack of **${course}** addressing **${topic}**.
+2. Design test cases covering standard inputs and boundary edge cases.
 3. Provide technical reasoning detailing your implementation choices.
 
-### Evaluation Rubric (100 Points Total)
+## Evaluation Rubric (100 Points Total)
 - **Functional Correctness (50 pts)**: Passes test cases and satisfies requirements.
-- **Code Quality & Accessibility (30 pts)**: Clear naming and modular structure.
+- **Code Quality & Accessibility (30 pts)**: Idiomatic structure, clear naming, and inline documentation.
 - **Complexity Analysis (20 pts)**: Explanation of time and space complexity.`,
       suggested_due_days: 7,
       max_score: 100
@@ -1436,12 +1437,22 @@ export const api = {
     };
   },
 
-  async publishDocument(jobId) {
-    const res = await request(`/api/documents/${encodeURIComponent(jobId)}/publish`, {
+  async publishDocument(jobId, courseId = null) {
+    const query = courseId ? `?course_id=${encodeURIComponent(courseId)}` : '';
+    const res = await request(`/api/documents/${encodeURIComponent(jobId)}/publish${query}`, {
       method: 'POST',
       headers: getAuthHeaders()
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to publish document'));
+    return res.json();
+  },
+
+  async deleteDocument(jobId) {
+    const res = await request(`/api/documents/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to delete document'));
     return res.json();
   },
 

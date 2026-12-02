@@ -62,7 +62,7 @@ async def get_lesson(lesson_id: str, user: Dict[str, Any] = Depends(get_current_
             })
 
     lesson_quiz = lesson_quizzes[0] if lesson_quizzes else None
-    course_title = course["title"] if course else "Python Fundamentals"
+    course_title = course["title"] if course else "Course Curriculum"
     return {
         **lesson,
         "course_id": course_id,

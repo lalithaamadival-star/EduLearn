@@ -603,7 +603,7 @@ export function TeacherAssignmentsPage() {
                 <input
                   id="asg-ai-topic"
                   type="text"
-                  placeholder="e.g. Memory aliasing & mutable object mutation proofs in Python"
+                  placeholder="e.g. Java Spring Boot Dependency Injection, .NET Core APIs, or Data Structures"
                   value={aiTopic}
                   onChange={(e) => setAiTopic(e.target.value)}
                   className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"

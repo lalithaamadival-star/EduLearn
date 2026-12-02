@@ -25,7 +25,8 @@ import {
   Download,
   Eraser,
   Printer,
-  Copy
+  Copy,
+  Trash2
 } from 'lucide-react';
 
 export function DocumentProcessingPage() {
@@ -33,21 +34,33 @@ export function DocumentProcessingPage() {
   const toast = useToast();
   const { announce, updateOrientation } = useAuditoryOrientation();
   const [jobs, setJobs] = useState([]);
+  const [courses, setCourses] = useState([]);
+  const [selectedCourseId, setSelectedCourseId] = useState('');
+  const [publishCourseId, setPublishCourseId] = useState('');
   const [selectedJob, setSelectedJob] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [editedMarkdown, setEditedMarkdown] = useState('');
   const [teacherNotes, setTeacherNotes] = useState('');
   const [publishing, setPublishing] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
   const [activeReviewTab, setActiveReviewTab] = useState('editor'); // 'editor' | 'preview'
 
   useEffect(() => {
     updateOrientation({
       location: 'Gemini Document Intelligence OCR Pipeline',
       section: 'Curriculum Ingestion',
-      actions: ['Upload syllabus document', 'Review extracted markdown', 'Publish to course lesson']
+      actions: ['Upload syllabus document', 'Review extracted markdown', 'Delete or publish to course lesson']
     });
     loadJobs();
+    api.getCourses(user?.id).then((list) => {
+      const courseList = Array.isArray(list) ? list : [];
+      setCourses(courseList);
+      if (courseList.length > 0) {
+        setSelectedCourseId((prev) => prev || String(courseList[0].id));
+      }
+    }).catch(() => {});
   }, [user?.id]);
 
   const loadJobs = () => {
@@ -64,7 +77,7 @@ export function DocumentProcessingPage() {
     announce(`Uploading ${file.name} to Gemini Document OCR pipeline.`, 'polite');
 
     try {
-      const job = await api.uploadDocument(file);
+      const job = await api.uploadDocument(file, selectedCourseId || null);
       setJobs(prev => [job, ...prev]);
       toast.success(`"${job.file_name}" uploaded & parsed with Gemini OCR!`);
       announce(`Document processed: ${job.file_name}. Status: Needs Review.`, 'polite');
@@ -73,6 +86,28 @@ export function DocumentProcessingPage() {
       announce("Document processing could not be completed. Please retry.", "assertive");
     } finally {
       setUploading(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleDeleteDocument = async (job) => {
+    if (!job?.job_id) return;
+    setDeletingId(job.job_id);
+    try {
+      await api.deleteDocument(job.job_id);
+      setJobs(prev => prev.filter(j => j.job_id !== job.job_id));
+      setConfirmDeleteId(null);
+      if (selectedJob?.job_id === job.job_id) {
+        setReviewModalOpen(false);
+        setSelectedJob(null);
+      }
+      toast.success(`Deleted document "${job.file_name}".`);
+      announce(`Document deleted: ${job.file_name}.`, 'polite');
+    } catch (err) {
+      toast.error(err.message || 'Failed to delete document.');
+      announce('Failed to delete document.', 'assertive');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -80,8 +115,10 @@ export function DocumentProcessingPage() {
     setSelectedJob(job);
     setEditedMarkdown(job.extracted_markdown || '');
     setTeacherNotes(job.teacher_notes || '');
+    setPublishCourseId(String(job.course_id || selectedCourseId || courses[0]?.id || ''));
     setSaveSuccessMsg('');
     setDocQuizPushed(false);
+    setConfirmDeleteId(null);
     setActiveReviewTab('editor');
     setReviewModalOpen(true);
     announce(`Opened review editor for ${job.file_name}.`, 'polite');
@@ -124,7 +161,7 @@ export function DocumentProcessingPage() {
         setSelectedJob((prev) => ({ ...prev, ...synced }));
       }
 
-      const res = await api.publishDocument(selectedJob.job_id);
+      const res = await api.publishDocument(selectedJob.job_id, publishCourseId || selectedJob.course_id || null);
       setJobs(prev => prev.map(j => j.job_id === selectedJob.job_id ? { ...j, extracted_markdown: editedMarkdown, teacher_notes: teacherNotes, status: 'PUBLISHED' } : j));
       setReviewModalOpen(false);
       toast.success(`Published as lesson: "${res.lesson.title}"!`);
@@ -228,6 +265,26 @@ export function DocumentProcessingPage() {
           <p className="text-xs text-slate-400">Supported formats: PDF, DOCX, PPTX, Images (up to 50MB)</p>
         </div>
 
+        {courses.length > 0 && (
+          <div className="max-w-xs mx-auto text-left space-y-1">
+            <label htmlFor="doc-upload-course" className="block text-2xs font-bold uppercase font-mono text-slate-400">
+              Target Course (Optional)
+            </label>
+            <select
+              id="doc-upload-course"
+              value={selectedCourseId}
+              onChange={(e) => setSelectedCourseId(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            >
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         <div>
           <label className="cursor-pointer">
             <span className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow">
@@ -235,7 +292,7 @@ export function DocumentProcessingPage() {
             </span>
             <input
               type="file"
-              accept=".pdf,.docx,.pptx,image/*"
+              accept=".pdf,.docx,.pptx,.txt,.md,image/*"
               onChange={handleFileUpload}
               disabled={uploading}
               className="hidden"
@@ -284,7 +341,7 @@ export function DocumentProcessingPage() {
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <Button variant="secondary" size="sm" onClick={() => handleOpenReview(job)} icon={Eye}>
                     {job.status === 'PUBLISHED' ? 'View Published Document' : 'Review & Edit Draft'}
                   </Button>
@@ -296,9 +353,42 @@ export function DocumentProcessingPage() {
                     }}
                     className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors cursor-pointer"
                     title="Save or print document as PDF"
+                    aria-label={`Save or print ${job.file_name} as PDF`}
                   >
                     <Printer className="w-3.5 h-3.5 text-amber-400" />
                   </button>
+                  {confirmDeleteId === job.job_id ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        loading={deletingId === job.job_id}
+                        onClick={() => handleDeleteDocument(job)}
+                        className="border-red-500/70 bg-red-950/60 text-red-200 hover:bg-red-900/80 text-2xs"
+                      >
+                        Confirm Delete
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={deletingId === job.job_id}
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="text-2xs text-slate-400"
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(job.job_id)}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-red-950/70 text-slate-300 hover:text-red-300 border border-slate-700 hover:border-red-700/60 transition-colors cursor-pointer"
+                      title="Delete document"
+                      aria-label={`Delete document ${job.file_name}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5 text-red-400" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -445,6 +535,26 @@ export function DocumentProcessingPage() {
             />
           </div>
 
+          {courses.length > 0 && (
+            <div className="space-y-1.5">
+              <label htmlFor="publish-course-select" className="block font-semibold text-slate-200">
+                Publish to Target Course
+              </label>
+              <select
+                id="publish-course-select"
+                value={publishCourseId}
+                onChange={(e) => setPublishCourseId(e.target.value)}
+                className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 text-xs focus-visible:ring-2 focus-visible:ring-amber-400"
+              >
+                {courses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* AI Suggested Quiz Push Section */}
           {selectedJob?.extracted_structure?.suggested_quiz_questions?.length > 0 && (
             <div className="p-4 rounded-xl bg-slate-900 border border-slate-700 space-y-3">
@@ -476,10 +586,46 @@ export function DocumentProcessingPage() {
             </div>
           )}
 
-          <div className="flex items-center justify-between pt-4 border-t border-slate-800">
-            <Button variant="ghost" size="sm" onClick={() => setReviewModalOpen(false)}>
-              Close
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-800">
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setReviewModalOpen(false)}>
+                Close
+              </Button>
+              {selectedJob && (
+                confirmDeleteId === selectedJob.job_id ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      loading={deletingId === selectedJob.job_id}
+                      onClick={() => handleDeleteDocument(selectedJob)}
+                      className="border-red-500/70 bg-red-950/60 text-red-200 hover:bg-red-900/80 text-2xs"
+                    >
+                      Confirm Delete
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={deletingId === selectedJob.job_id}
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="text-2xs text-slate-400"
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    icon={Trash2}
+                    onClick={() => setConfirmDeleteId(selectedJob.job_id)}
+                    className="border-red-700/60 text-red-300 hover:bg-red-950/60"
+                  >
+                    Delete Document
+                  </Button>
+                )
+              )}
+            </div>
 
             <div className="flex items-center gap-3">
               <Button variant="secondary" size="sm" onClick={handleSaveReview}>

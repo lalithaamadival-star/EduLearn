@@ -11,6 +11,7 @@ from app.models.schemas import (
     AIResponse
 )
 from app.services.ai.orchestrator import ai_orchestrator
+from app.services.ai.language_utils import infer_language_spec
 from app.core.security import get_current_user, require_role
 
 router = APIRouter(prefix="/api/ai", tags=["Contextual AI Engine"])
@@ -137,7 +138,7 @@ async def teacher_assist(
         "Strict Structural Requirements:\n"
         "1. Structure drafts with clean markdown headings (e.g. '## 1. Learning Objective', '## 2. Core Mental Model & Analogy', '## 3. Concrete Example').\n"
         "2. Use concise bulleted lists with clear bold labels for scannability.\n"
-        "3. Provide code examples in fenced blocks with language tags (```python ... ```) where applicable.\n"
+        "3. Provide code examples in the exact programming language/framework requested by the educator or course (for example java, csharp for .NET, javascript, python, sql) using tagged fenced blocks (```<language> ... ```) where applicable. Never switch to Python when Java, .NET, or another technology is requested.\n"
         "4. Include explicit accessibility adaptations for blind, low-vision, or neurodivergent students.\n"
         "5. Never use raw HTML tags such as <br>, <b>, or <div>, and keep comparison sections as clean bulleted items rather than multi-line HTML inside tables.\n"
         "6. Conclude with a concise Key Takeaway callout block (> **Key Takeaway:** ...)."
@@ -173,9 +174,10 @@ async def generate_assignment(
     Generates a structured, inclusive, pedagogical problem set/assignment for educator review.
     Teacher can directly review, adjust parameters, and publish.
     """
+    lang_spec = infer_language_spec(req.course_title, req.topic, req.additional_notes)
     system_instruction = (
         "You are an expert inclusive computer science educator on the AccessEd platform.\n"
-        "Generate a structured, accessible assignment or problem set on the requested topic.\n"
+        f"Generate a structured, accessible assignment or problem set on the requested topic using {lang_spec['label']} conventions when writing code examples or starter templates (match the exact language requested by the educator/course).\n"
         "Respond ONLY with a valid JSON object without markdown fences, matching this exact schema:\n"
         "{\n"
         '  "title": "Clear, engaging assignment title",\n'
@@ -185,7 +187,7 @@ async def generate_assignment(
         "}"
     )
 
-    user_prompt = f"Topic: {req.topic}\nCourse: {req.course_title or 'Computer Science Curriculum'}\nDifficulty: {req.difficulty}"
+    user_prompt = f"Topic: {req.topic}\nCourse: {req.course_title or 'Curriculum Course'}\nTarget Language/Stack: {lang_spec['label']}\nDifficulty: {req.difficulty}"
     if req.additional_notes:
         user_prompt += f"\nAdditional Teacher Requirements: {req.additional_notes}"
 
@@ -203,31 +205,26 @@ async def generate_assignment(
 
     if not parsed or not parsed.get("title") or not parsed.get("instructions"):
         topic_clean = req.topic.strip()
+        starter_code = lang_spec["starter"].format(topic=topic_clean)
         parsed = {
             "title": f"Problem Set: {topic_clean}",
             "instructions": (
-                f"### 🎯 Learning Objectives\n"
-                f"- Demonstrate hands-on conceptual mastery of {topic_clean}.\n"
+                f"## Learning Objectives\n"
+                f"- Demonstrate hands-on conceptual mastery of {topic_clean} using {lang_spec['label']}.\n"
                 f"- Apply accessible design and robust error-handling in your solution.\n\n"
-                f"### 📋 Technical Challenge\n"
-                f"Implement a well-structured Python solution addressing the core requirements of {topic_clean}.\n"
+                f"## Technical Challenge\n"
+                f"Implement a well-structured {lang_spec['label']} solution addressing the core requirements of {topic_clean}.\n"
                 f"Your solution must include:\n"
-                f"1. A clean, modular function or class implementing the logic.\n"
+                f"1. A clean, modular class or function implementing the logic.\n"
                 f"2. Comprehensive edge-case handling.\n"
                 f"3. A concise written explanation (1-2 paragraphs) discussing your technical tradeoffs and time/space complexity.\n\n"
-                f"### 💻 Starter Template\n"
-                f"```python\n"
-                f"# AccessEd Student Submission\n"
-                f"# Topic: {topic_clean}\n\n"
-                f"def solve_problem():\n"
-                f"    # TODO: Implement your solution here\n"
-                f"    pass\n\n"
-                f"if __name__ == '__main__':\n"
-                f"    print('Validating solution...')\n"
+                f"## Starter Template\n"
+                f"```{lang_spec['tag']}\n"
+                f"{starter_code}\n"
                 f"```\n\n"
-                f"### 📊 Evaluation Rubric (100 Points Total)\n"
+                f"## Evaluation Rubric (100 Points Total)\n"
                 f"- **Correctness & Logic (50 pts)**: Solution accurately fulfills all requirements.\n"
-                f"- **Code Quality & Readability (30 pts)**: PEP 8 compliant, clear variable naming, type hints.\n"
+                f"- **Code Quality & Readability (30 pts)**: {lang_spec['style_note']}.\n"
                 f"- **Analysis & Tradeoffs (20 pts)**: Thorough conceptual explanation."
             ),
             "suggested_due_days": 7,
