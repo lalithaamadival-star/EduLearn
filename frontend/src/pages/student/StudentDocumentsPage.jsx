@@ -9,6 +9,7 @@ import { Modal } from '../../components/ui/Modal';
 import { StructuredContentRenderer, stripMarkdownHashes } from '../../components/common/StructuredContentRenderer';
 import {
   FileText,
+  FileCode,
   Search,
   BookOpen,
   GraduationCap,

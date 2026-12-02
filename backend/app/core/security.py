@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import secrets
+import tempfile
 import time
 from typing import Optional, Dict, Any
 from fastapi import Header, HTTPException, status, Depends
@@ -34,23 +35,40 @@ def _b64url_decode(encoded: str) -> bytes:
 
 
 def _get_signing_key() -> bytes:
-    """Returns the HMAC signing secret from config or a CSPRNG key in local development."""
+    """Returns configured AUTH_SECRET_KEY or a runtime-generated 256-bit CSPRNG signing key."""
     global _EPHEMERAL_DEV_KEY, _WARNED_EPHEMERAL_KEY
     secret = (settings.AUTH_SECRET_KEY or "").strip()
     if secret:
         return secret.encode("utf-8")
 
-    if (settings.APP_ENV or "").strip().lower() == "development":
-        if _EPHEMERAL_DEV_KEY is None:
+    if _EPHEMERAL_DEV_KEY is None:
+        key_file = os.path.join(tempfile.gettempdir(), "accessed_runtime_jwt.key")
+        try:
+            if os.path.isfile(key_file):
+                with open(key_file, "rb") as kf:
+                    raw = kf.read().strip()
+                if len(raw) >= 32:
+                    _EPHEMERAL_DEV_KEY = raw
+            if _EPHEMERAL_DEV_KEY is None:
+                os.makedirs(os.path.dirname(key_file), exist_ok=True)
+                generated = secrets.token_hex(32).encode("ascii")
+                with open(key_file, "wb") as kf:
+                    kf.write(generated)
+                try:
+                    os.chmod(key_file, 0o600)
+                except OSError:
+                    pass
+                _EPHEMERAL_DEV_KEY = generated
+        except OSError:
             _EPHEMERAL_DEV_KEY = secrets.token_bytes(32)
-        if not _WARNED_EPHEMERAL_KEY:
-            logger.warning(
-                "AUTH_SECRET_KEY is not set; using an ephemeral development signing key for this process."
-            )
-            _WARNED_EPHEMERAL_KEY = True
-        return _EPHEMERAL_DEV_KEY
 
-    raise RuntimeError("AUTH_SECRET_KEY must be configured in non-development environments.")
+    if not _WARNED_EPHEMERAL_KEY:
+        logger.warning(
+            "AUTH_SECRET_KEY is not set; using a runtime-generated CSPRNG signing key. "
+            "Set AUTH_SECRET_KEY in environment variables for multi-replica deployments."
+        )
+        _WARNED_EPHEMERAL_KEY = True
+    return _EPHEMERAL_DEV_KEY
 
 
 def hash_password(password: str) -> str:

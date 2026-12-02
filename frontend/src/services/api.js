@@ -66,7 +66,7 @@ function resolveTimeoutMs(endpoint, explicitMs) {
   ) {
     return 45000;
   }
-  if (endpoint.startsWith('/api/tts') || endpoint.startsWith('/api/speech')) {
+  if (endpoint.startsWith('/api/tts') || endpoint.startsWith('/api/speech') || endpoint.startsWith('/api/auth')) {
     return 25000;
   }
   return 8000;
