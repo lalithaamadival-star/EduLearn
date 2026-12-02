@@ -6,6 +6,7 @@ import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOri
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
 import { Modal } from '../../components/ui/Modal';
+import { StructuredContentRenderer } from '../../components/common/StructuredContentRenderer';
 import {
   FileCheck2,
   Clock,
@@ -240,7 +241,9 @@ export function AssignmentsPage() {
               </div>
 
               <h2 className="text-lg font-bold text-slate-100">{asg.title}</h2>
-              <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line">{asg.instructions}</p>
+              <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80 max-h-64 overflow-y-auto">
+                <StructuredContentRenderer rawContent={asg.instructions} isCompact />
+              </div>
 
               {/* Student's Own Submission if submitted */}
               {(asg.submission_content || asg.submission) && (
@@ -299,9 +302,15 @@ export function AssignmentsPage() {
           setSubmissionText('');
         }}
         title={selectedAsg?.title || "Submit Assignment"}
+        maxWidth="max-w-3xl"
       >
         <form onSubmit={handleSubmit} className="space-y-4 text-xs font-sans">
-          <p className="text-slate-300 leading-relaxed whitespace-pre-line">{selectedAsg?.instructions}</p>
+          <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
+            <span className="text-3xs font-mono uppercase tracking-wider text-indigo-400 font-bold">
+              Assignment Brief &amp; Requirements
+            </span>
+            <StructuredContentRenderer rawContent={selectedAsg?.instructions} />
+          </div>
           <div className="space-y-1.5">
             <label htmlFor="solution-input" className="block font-semibold text-slate-200">
               Your Implementation / Technical Solution *

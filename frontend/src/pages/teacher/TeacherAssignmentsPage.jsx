@@ -5,6 +5,7 @@ import { useAuditoryOrientation } from '../../features/accessibility/AuditoryOri
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
 import { Modal } from '../../components/ui/Modal';
+import { StructuredContentRenderer } from '../../components/common/StructuredContentRenderer';
 import {
   FileCheck2,
   Plus,
@@ -436,11 +437,11 @@ export function TeacherAssignmentsPage() {
                 </div>
 
                 {/* Title & Instructions */}
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <h2 className="text-base font-bold text-white">{asg.title}</h2>
-                  <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line bg-slate-950/60 p-3 rounded-xl border border-slate-850">
-                    {asg.instructions}
-                  </p>
+                  <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-850 max-h-60 overflow-y-auto">
+                    <StructuredContentRenderer rawContent={asg.instructions} isCompact />
+                  </div>
                 </div>
 
                 {/* Student Submission Viewport if submitted */}

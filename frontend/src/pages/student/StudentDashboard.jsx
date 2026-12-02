@@ -7,7 +7,7 @@ import { SymbolIcon } from '../../components/ui/SymbolIcon';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
 import { Modal } from '../../components/ui/Modal';
-import { StructuredContentRenderer, stripMarkdownHashes } from '../../components/common/StructuredContentRenderer';
+import { StructuredContentRenderer, cleanSpokenText, stripMarkdownHashes } from '../../components/common/StructuredContentRenderer';
 import {
   BookOpen,
   ArrowRight,
@@ -468,7 +468,7 @@ export function StudentDashboard() {
                     <span className="text-slate-400">Due {asg.due_date || 'Upcoming'}</span>
                   </div>
                   <h3 className="text-sm font-bold text-slate-200">{asg.title}</h3>
-                  <p className="text-2xs text-slate-400 line-clamp-2">{asg.instructions}</p>
+                  <p className="text-2xs text-slate-400 line-clamp-2">{cleanSpokenText(asg.instructions, 180)}</p>
                   <div className="pt-2">
                     <Link to="/student/assignments">
                       <Button variant="outline" size="sm" className="w-full text-xs">

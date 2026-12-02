@@ -206,6 +206,51 @@ function cleanHeadingLine(line) {
   return line.replace(/^#{1,6}\s*/, '').replace(/\s+#{1,6}$/, '').trim();
 }
 
+function isTableRow(line) {
+  return /^\|.*\|$/.test(line) && line.includes('|');
+}
+
+function isTableSeparator(line) {
+  return /^\|(?:\s*:?-{2,}:?\s*\|)+$/.test(line.replace(/\s+/g, ''));
+}
+
+function parseTableCells(line) {
+  return line
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim());
+}
+
+function groupLinesAndTables(lines) {
+  const items = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (isTableRow(lines[i])) {
+      const tableLines = [];
+      while (i < lines.length && isTableRow(lines[i])) {
+        tableLines.push(lines[i]);
+        i += 1;
+      }
+      if (tableLines.length >= 2) {
+        const headers = parseTableCells(tableLines[0]);
+        const startRow = isTableSeparator(tableLines[1]) ? 2 : 1;
+        const rows = tableLines
+          .slice(startRow)
+          .filter((r) => !isTableSeparator(r))
+          .map(parseTableCells);
+        items.push({ type: 'table', headers, rows });
+      } else {
+        items.push({ type: 'line', text: tableLines[0] });
+      }
+      continue;
+    }
+    items.push({ type: 'line', text: lines[i] });
+    i += 1;
+  }
+  return items;
+}
+
 export function StructuredContentRenderer({ rawContent, className = '', isCompact = false }) {
   if (!rawContent) return null;
 
@@ -216,7 +261,7 @@ export function StructuredContentRenderer({ rawContent, className = '', isCompac
     .trim();
 
   const blocks = [];
-  const codeBlockRegex = /```([^\s\n]*)[ \t]*\n([\s\S]*?)```/g;
+  const codeBlockRegex = /```([^\s`\n]*)[ \t]*\n?([\s\S]*?)```/g;
   let lastIndex = 0;
   let match;
 
@@ -247,10 +292,45 @@ export function StructuredContentRenderer({ rawContent, className = '', isCompac
 
         const rawLines = block.content.split('\n').map((l) => l.trim()).filter(Boolean);
         if (rawLines.length === 0) return null;
+        const grouped = groupLinesAndTables(rawLines);
 
         return (
           <div key={bIdx} className="space-y-3">
-            {rawLines.map((line, lIdx) => {
+            {grouped.map((item, lIdx) => {
+              if (item.type === 'table') {
+                return (
+                  <div key={lIdx} className="overflow-x-auto rounded-xl border border-slate-800 my-2.5">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="bg-slate-950 text-slate-200 border-b border-slate-800">
+                        <tr>
+                          {item.headers.map((h, hIdx) => (
+                            <th key={hIdx} className="px-3 py-2 font-bold">
+                              {renderInlineFormatting(h)}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80 bg-slate-900/40 text-slate-300">
+                        {item.rows.map((row, rIdx) => (
+                          <tr key={rIdx}>
+                            {row.map((cell, cIdx) => (
+                              <td key={cIdx} className="px-3 py-2 align-top">
+                                {renderInlineFormatting(cell)}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              }
+
+              const line = item.text;
+              if (/^(-{3,}|\*{3,})$/.test(line)) {
+                return <hr key={lIdx} className="border-slate-800 my-3" />;
+              }
+
               if (/^#\s+/.test(line)) {
                 return (
                   <div key={lIdx} className="space-y-2 pb-2 border-b border-slate-800 my-4 pt-2">
