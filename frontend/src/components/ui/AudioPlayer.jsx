@@ -10,6 +10,30 @@ function resolveWebSpeechLang(language) {
   return 'en-US';
 }
 
+function splitSpeechChunks(rawText, maxLen = 3500) {
+  const clean = String(rawText || '').trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) return [clean];
+
+  const chunks = [];
+  let remaining = clean;
+  while (remaining.length > maxLen) {
+    const slice = remaining.slice(0, maxLen);
+    const cut = Math.max(
+      slice.lastIndexOf('. '),
+      slice.lastIndexOf('? '),
+      slice.lastIndexOf('! '),
+      slice.lastIndexOf('\n')
+    );
+    const splitAt = cut > maxLen * 0.4 ? cut + 1 : slice.lastIndexOf(' ');
+    const safeSplit = splitAt > 0 ? splitAt : maxLen;
+    chunks.push(remaining.slice(0, safeSplit).trim());
+    remaining = remaining.slice(safeSplit).trim();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks.filter(Boolean);
+}
+
 export function AudioPlayer({
   audioUrl,
   transcript,
@@ -25,12 +49,17 @@ export function AudioPlayer({
   const [activeAudioUrl, setActiveAudioUrl] = useState(audioUrl || null);
   const [currentVoiceName, setCurrentVoiceName] = useState(voiceName);
   const [infoMessage, setInfoMessage] = useState(null);
+  const [chunkProgress, setChunkProgress] = useState({ index: 0, total: 1 });
 
   const audioRef = useRef(null);
   const utteranceRef = useRef(null);
   const abortControllerRef = useRef(null);
   const playSeqRef = useRef(0);
   const playPauseRef = useRef(null);
+  const chunksRef = useRef([]);
+  const chunkIndexRef = useRef(0);
+  const chunkUrlsRef = useRef({});
+  const playChunkRef = useRef(null);
   const { announce, stopCurrentAudio } = useAuditoryOrientation();
 
   const stopPlayback = useCallback(() => {
@@ -58,9 +87,13 @@ export function AudioPlayer({
 
   useEffect(() => {
     stopPlayback();
+    chunksRef.current = splitSpeechChunks(transcript);
+    chunkIndexRef.current = 0;
+    chunkUrlsRef.current = audioUrl ? { 0: audioUrl } : {};
     setActiveAudioUrl(audioUrl || null);
     setCurrentVoiceName(voiceName);
     setInfoMessage(null);
+    setChunkProgress({ index: 0, total: Math.max(1, chunksRef.current.length) });
   }, [transcript, language, voiceId, audioUrl, voiceName, stopPlayback]);
 
   useEffect(() => {
@@ -75,52 +108,83 @@ export function AudioPlayer({
     }
   }, [rate]);
 
-  const fallbackToWebSpeech = useCallback((seqToken) => {
+  const fallbackToWebSpeechFrom = useCallback((startIdx, seqToken) => {
     if (seqToken !== undefined && seqToken !== playSeqRef.current) return;
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window && transcript) {
+    const chunks = chunksRef.current.length > 0 ? chunksRef.current : splitSpeechChunks(transcript);
+    if (typeof window === 'undefined' || !('speechSynthesis' in window) || chunks.length === 0) {
+      setIsPlaying(false);
+      announce('Speech synthesis unavailable.', 'assertive');
+      return;
+    }
+
+    const speakIdx = (idx) => {
+      if (seqToken !== playSeqRef.current) return;
+      if (idx >= chunks.length) {
+        setIsPlaying(false);
+        chunkIndexRef.current = 0;
+        announce('Audio playback completed.', 'polite');
+        return;
+      }
+      chunkIndexRef.current = idx;
+      setChunkProgress({ index: idx, total: chunks.length });
       window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(transcript);
+      const utterance = new SpeechSynthesisUtterance(chunks[idx]);
       utterance.rate = rate;
       utterance.lang = resolveWebSpeechLang(language);
       utterance.onend = () => {
-        setIsPlaying(false);
-        announce('Audio playback completed.', 'polite');
+        if (seqToken === playSeqRef.current) {
+          speakIdx(idx + 1);
+        }
       };
       utterance.onerror = () => {
-        setIsPlaying(false);
+        if (seqToken === playSeqRef.current) {
+          setIsPlaying(false);
+        }
       };
       utteranceRef.current = utterance;
       window.speechSynthesis.speak(utterance);
-      setIsPlaying(true);
-      announce('Playing through device speech synthesizer.', 'polite', false);
-    } else {
-      setIsPlaying(false);
-      announce('Speech synthesis unavailable.', 'assertive');
-    }
+    };
+
+    setIsPlaying(true);
+    announce('Playing through device speech synthesizer.', 'polite', false);
+    speakIdx(startIdx || 0);
   }, [transcript, rate, language, announce]);
 
-  const startPlayback = useCallback(async () => {
-    stopCurrentAudio();
-    const mySeq = ++playSeqRef.current;
+  const playChunkAt = useCallback(async (idx, mySeq) => {
+    const chunks = chunksRef.current.length > 0 ? chunksRef.current : splitSpeechChunks(transcript);
+    if (chunks.length === 0 || mySeq !== playSeqRef.current) return;
+    if (idx >= chunks.length) {
+      chunkIndexRef.current = 0;
+      setChunkProgress({ index: 0, total: chunks.length });
+      setIsPlaying(false);
+      announce('Audio playback completed.', 'polite');
+      return;
+    }
 
-    if (activeAudioUrl && audioRef.current) {
+    chunkIndexRef.current = idx;
+    setChunkProgress({ index: idx, total: chunks.length });
+
+    const cachedUrl = chunkUrlsRef.current[idx];
+    if (cachedUrl && audioRef.current) {
       try {
+        setActiveAudioUrl(cachedUrl);
+        audioRef.current.src = cachedUrl;
         audioRef.current.playbackRate = rate;
         await audioRef.current.play();
         if (mySeq !== playSeqRef.current) return;
         setIsPlaying(true);
-        announce('Audio playback started.', 'polite', false);
+        setIsLoading(false);
         return;
       } catch {
         if (mySeq !== playSeqRef.current) return;
       }
     }
 
-    if (!transcript) return;
-
     setIsLoading(true);
     setInfoMessage(null);
-    announce('Generating neural speech narration...', 'polite', false);
+    if (idx === 0) {
+      announce('Generating neural speech narration...', 'polite', false);
+    }
 
     if (abortControllerRef.current) {
       try {
@@ -131,7 +195,7 @@ export function AudioPlayer({
     abortControllerRef.current = controller;
 
     try {
-      const res = await api.synthesizeTTS(transcript, language, voiceId, {
+      const res = await api.synthesizeTTS(chunks[idx], language, voiceId, {
         signal: controller.signal,
         speed: rate
       });
@@ -139,6 +203,7 @@ export function AudioPlayer({
       if (mySeq !== playSeqRef.current) return;
 
       if (res && res.audio_url && !res.use_browser_fallback) {
+        chunkUrlsRef.current[idx] = res.audio_url;
         setActiveAudioUrl(res.audio_url);
         setCurrentVoiceName(
           res.voice_name ||
@@ -157,7 +222,7 @@ export function AudioPlayer({
           audioRef.current.play().catch(() => {
             if (mySeq === playSeqRef.current) {
               setIsPlaying(false);
-              fallbackToWebSpeech(mySeq);
+              fallbackToWebSpeechFrom(idx, mySeq);
             }
           });
         }
@@ -166,17 +231,25 @@ export function AudioPlayer({
 
       setCurrentVoiceName(res?.voice_name || 'Browser Web Speech Fallback');
       if (res?.error_detail) setInfoMessage(res.error_detail);
-      fallbackToWebSpeech(mySeq);
+      setIsLoading(false);
+      fallbackToWebSpeechFrom(idx, mySeq);
     } catch (err) {
       if (mySeq !== playSeqRef.current || err?.name === 'AbortError') return;
       setInfoMessage('Backend audio unreachable; using device Web Speech engine.');
-      fallbackToWebSpeech(mySeq);
-    } finally {
-      if (mySeq === playSeqRef.current) {
-        setIsLoading(false);
-      }
+      setIsLoading(false);
+      fallbackToWebSpeechFrom(idx, mySeq);
     }
-  }, [stopCurrentAudio, activeAudioUrl, rate, transcript, language, voiceId, announce, fallbackToWebSpeech]);
+  }, [transcript, rate, language, voiceId, announce, fallbackToWebSpeechFrom]);
+
+  useEffect(() => {
+    playChunkRef.current = playChunkAt;
+  }, [playChunkAt]);
+
+  const startPlayback = useCallback(() => {
+    stopCurrentAudio();
+    const mySeq = ++playSeqRef.current;
+    playChunkAt(chunkIndexRef.current || 0, mySeq);
+  }, [stopCurrentAudio, playChunkAt]);
 
   const handlePlayPause = useCallback(() => {
     if (isPlaying) {
@@ -204,6 +277,7 @@ export function AudioPlayer({
     const nextIdx = (rates.indexOf(rate) + 1) % rates.length;
     const nextRate = rates[nextIdx];
     setRate(nextRate);
+    chunkUrlsRef.current = audioUrl ? { 0: audioUrl } : {};
     announce(`Speech speed set to ${nextRate}x`, 'polite');
   };
 
@@ -213,13 +287,21 @@ export function AudioPlayer({
         ref={audioRef}
         src={activeAudioUrl || undefined}
         onEnded={() => {
-          setIsPlaying(false);
-          announce('Audio playback completed.', 'polite');
+          const total = chunksRef.current.length || 1;
+          const nextIdx = chunkIndexRef.current + 1;
+          if (nextIdx < total && playChunkRef.current) {
+            playChunkRef.current(nextIdx, playSeqRef.current);
+          } else {
+            chunkIndexRef.current = 0;
+            setChunkProgress({ index: 0, total });
+            setIsPlaying(false);
+            announce('Audio playback completed.', 'polite');
+          }
         }}
         onError={() => {
           setIsPlaying(false);
           setIsLoading(false);
-          fallbackToWebSpeech(playSeqRef.current);
+          fallbackToWebSpeechFrom(chunkIndexRef.current || 0, playSeqRef.current);
         }}
         className="hidden"
       />
@@ -265,7 +347,11 @@ export function AudioPlayer({
           <IconButton
             icon={Square}
             label="Stop audio playback"
-            onClick={stopPlayback}
+            onClick={() => {
+              stopPlayback();
+              chunkIndexRef.current = 0;
+              setChunkProgress((prev) => ({ ...prev, index: 0 }));
+            }}
             size="sm"
           />
 
@@ -291,7 +377,10 @@ export function AudioPlayer({
             label="Reset playback"
             onClick={() => {
               stopPlayback();
-              setActiveAudioUrl(null);
+              chunkIndexRef.current = 0;
+              chunkUrlsRef.current = audioUrl ? { 0: audioUrl } : {};
+              setActiveAudioUrl(audioUrl || null);
+              setChunkProgress((prev) => ({ ...prev, index: 0 }));
             }}
             size="sm"
           />
@@ -306,7 +395,7 @@ export function AudioPlayer({
           <div className="w-1.5 bg-indigo-400 rounded-full animate-wave-bar-4" />
           <div className="w-1.5 bg-indigo-500 rounded-full animate-wave-bar-5" />
           <span className="text-[11px] font-mono text-indigo-300 ml-3 tracking-wider uppercase font-semibold">
-            Playing Neural Audio ({rate}x)
+            Playing Neural Audio ({chunkProgress.total > 1 ? `Part ${chunkProgress.index + 1}/${chunkProgress.total} • ` : ''}{rate}x)
           </span>
         </div>
       )}
@@ -319,9 +408,9 @@ export function AudioPlayer({
       )}
 
       {showTranscript && transcript && (
-        <div className="p-3 bg-slate-950 border border-slate-800/80 rounded-lg text-xs text-slate-300 leading-relaxed max-h-36 overflow-y-auto font-sans">
+        <div className="p-3 bg-slate-950 border border-slate-800/80 rounded-lg text-xs text-slate-300 leading-relaxed max-h-40 overflow-y-auto font-sans">
           <div className="text-[10px] uppercase font-mono font-bold text-slate-400 mb-1">
-            Accessible Transcript ({language.toUpperCase()})
+            Full Accessible Narration Transcript ({language.toUpperCase()})
           </div>
           {transcript}
         </div>

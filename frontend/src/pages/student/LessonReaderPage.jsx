@@ -435,12 +435,33 @@ export function LessonReaderPage() {
 
           {/* Integrated Neural Audio Player */}
           <div className="pt-2">
-            <AudioPlayer
-              title={`${lesson.title} (Audio Mode)`}
-              voiceName="Neural Speech / Human Narration"
-              language={preferences.selected_language || 'en'}
-              transcript={lesson.audio_transcript || lesson.content_raw}
-            />
+            {(() => {
+              const activeBodySpoken = cleanSpokenText(displayedContent, 0);
+              const summarySpoken = cleanSpokenText(lesson.summary || '', 0);
+              const customTranscriptSpoken =
+                lesson.audio_transcript &&
+                lesson.audio_transcript.trim() !== (lesson.summary || '').trim() &&
+                lesson.audio_transcript.trim().length > (lesson.summary || '').trim().length + 30
+                  ? cleanSpokenText(lesson.audio_transcript, 0)
+                  : '';
+              const fullLessonTranscript = [
+                course?.title ? `Course: ${course.title}.` : '',
+                `Lesson: ${lesson.title}.`,
+                summarySpoken && viewMode !== 'summary' ? `Overview: ${summarySpoken}.` : '',
+                customTranscriptSpoken || activeBodySpoken
+              ]
+                .filter(Boolean)
+                .join(' ');
+
+              return (
+                <AudioPlayer
+                  title={`${lesson.title} (Audio Mode)`}
+                  voiceName="Neural Speech / Human Narration"
+                  language={preferences.selected_language || 'en'}
+                  transcript={fullLessonTranscript}
+                />
+              );
+            })()}
           </div>
 
           {/* Main Lesson Body (Structured Rich Typography) */}

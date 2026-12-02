@@ -22,7 +22,11 @@ export function cleanSpokenText(text, maxChars = 800) {
     .replace(/\\n/g, '\n')
     .replace(/```[^\n]*\n[\s\S]*?```/g, ' A practical code example is shown here. ')
     .replace(/```[\s\S]*?```/g, ' A code example is shown here. ')
-    .replace(/\|[^\n]+\|/g, ' ')
+    .replace(/<br\s*\/?>/gi, '. ')
+    .replace(/^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$/gm, ' ')
+    .replace(/^\s*\|/gm, '')
+    .replace(/\|\s*$/gm, '')
+    .replace(/\|/g, ', ')
     .replace(/[-:]{3,}/g, ' ')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
@@ -208,15 +212,18 @@ function cleanHeadingLine(line) {
 }
 
 function isTableRow(line) {
-  return /^\|.*\|$/.test(line) && line.includes('|');
+  const cleaned = String(line || '').replace(/(?:<br\s*\/?>|\s)+$/gi, '').trim();
+  return cleaned.startsWith('|') && (cleaned.match(/\|/g) || []).length >= 2;
 }
 
 function isTableSeparator(line) {
-  return /^\|(?:\s*:?-{2,}:?\s*\|)+$/.test(line.replace(/\s+/g, ''));
+  const cleaned = String(line || '').replace(/(?:<br\s*\/?>|\s)+$/gi, '').trim();
+  return /^\|(?:\s*:?-{2,}:?\s*\|)+$/.test(cleaned.replace(/\s+/g, ''));
 }
 
 function parseTableCells(line) {
-  return line
+  const cleaned = String(line || '').replace(/(?:<br\s*\/?>|\s)+$/gi, '').trim();
+  return cleaned
     .replace(/^\|/, '')
     .replace(/\|$/, '')
     .split('|')

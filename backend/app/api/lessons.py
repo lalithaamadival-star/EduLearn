@@ -102,7 +102,7 @@ async def create_lesson(req: LessonCreate, user: Dict[str, Any] = Depends(requir
         "summary": req.summary or "Lesson overview",
         "order_index": len(data_store.lessons) + 1,
         "estimated_minutes": req.estimated_minutes,
-        "audio_transcript": req.summary or req.title,
+        "audio_transcript": None,
         "audio_url": None,
         "is_published": False,
         "created_at": now_iso,
